@@ -24,7 +24,6 @@
 
 - **Workspace member**: an existing account granted editor or viewer access by the workspace owner.
 - **Workspace role**: owner, editor or viewer; checked against current persisted access on each operation.
-- **AI provider**: Gemini, native Ollama or OpenAI behind the same AI operation interface.
-- **Data policy**: private processing through local AI, or an explicit public/synthetic demo choice allowing cloud AI.
+- **AI provider**: the model service used by a workflow, currently Google Gemini or local Ollama.
 - **Installation OAuth application**: shared developer credentials resolved transiently by the server; a workspace stores only their reference and its own authorization tokens.
 - **App catalog**: supported provider actions plus actual workspace connection status; connector availability does not mean an account is authorized.

@@ -1,14 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { Connections } from './connections.js';
-import { accessScope } from './scope.js';
+import { Connections } from './connections/connections.js';
+import { accessScope } from './identity/scope.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
 it.each([
   [{}, 'common'],
   [{ apps: 'outlook' }, 'common'],
-  [{ apps: 'excel' }, 'organizations'],
-  [{ apps: 'outlook, excel' }, 'organizations'],
   [{ apps: 'outlook', tenant: 'consumers' }, 'consumers'],
   [
     { apps: 'outlook', tenant: '00000000-0000-0000-0000-000000000001' },

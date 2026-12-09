@@ -60,32 +60,9 @@ function setup() {
       { mode: 0o600 },
     );
   }
-  const configuration = env();
-  const gateway = new URL(configuration.OLLAMA_URL);
-  gateway.hostname = 'host.docker.internal';
-  const line = `OLLAMA_GATEWAY_URL=${gateway.toString().replace(/\/$/, '')}`;
-  const content = readFileSync('.env', 'utf8');
-  writeFileSync(
-    '.env',
-    /^OLLAMA_GATEWAY_URL=/m.test(content)
-      ? content.replace(/^OLLAMA_GATEWAY_URL=.*$/m, line)
-      : `${content.trimEnd()}\n${line}\n`,
-    { mode: 0o600 },
-  );
 }
 const compose = (...args) =>
-  command('docker', [
-    'compose',
-    '-f',
-    'compose.yaml',
-    ...(existsSync('.local/network-mode') &&
-    readFileSync('.local/network-mode', 'utf8').trim() === 'bridge'
-      ? ['-f', 'compose.bridge.yaml']
-      : []),
-    '--profile',
-    'app',
-    ...args,
-  ]);
+  command('docker', ['compose', '-f', 'compose.yaml', '--profile', 'app', ...args]);
 const passphrase = async () => {
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -109,25 +86,6 @@ try {
     setup();
     command('docker', ['info'], { stdio: 'ignore' });
     const configuration = env();
-    const probeArgs = [
-      'run',
-      '--rm',
-      '--network',
-      'host',
-      '-v',
-      `${root}:/project:ro`,
-      '-w',
-      '/project',
-      'node:24.18.0-bookworm-slim',
-      'node',
-      'scripts/ollama-check.mjs',
-    ];
-    const probe = spawnSync('docker', probeArgs, { stdio: 'ignore', timeout: 20_000 });
-    if (probe.status === 0) writeFileSync('.local/network-mode', 'host');
-    else {
-      writeFileSync('.local/network-mode', 'bridge');
-      console.log('Using Docker bridge networking. Ollama is optional; connect Gemini in the app.');
-    }
     compose('up', '-d', '--build', '--wait');
     console.log(`\nOpen your workspace: ${configuration.APP_URL}\nCreate an account or sign in.`);
   } else if (action === 'stop') compose('stop');
@@ -147,7 +105,7 @@ try {
         ).json(),
       );
     } catch {
-      console.log('App is not reachable. Inspect logs and enable Docker Desktop host networking.');
+      console.log('App is not reachable. Inspect the API and worker logs.');
     }
     compose('logs', '--tail', '30', 'api', 'worker');
   } else if (action === 'backup') {
@@ -276,7 +234,7 @@ try {
         '-d',
         configuration.POSTGRES_DB,
         '-tAc',
-        'SELECT (SELECT count(*) FROM "User") + (SELECT count(*) FROM "Workspace") + (SELECT count(*) FROM "Workflow") + (SELECT count(*) FROM "Note") + (SELECT count(*) FROM "Connection") + (SELECT count(*) FROM "Run")',
+        'SELECT (SELECT count(*) FROM "User") + (SELECT count(*) FROM "Workspace") + (SELECT count(*) FROM "Workflow") + (SELECT count(*) FROM "Connection") + (SELECT count(*) FROM "Run")',
       ],
       { encoding: 'utf8' },
     );

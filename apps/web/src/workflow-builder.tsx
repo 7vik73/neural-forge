@@ -1,67 +1,33 @@
 'use client';
-import { AIControls } from './ai-controls';
-import { registerPendingSave } from './lib';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Background,
-  Controls,
-  Handle,
-  Position,
-  ReactFlow,
-  type Connection as FlowConnection,
-  type NodeProps,
-  type Node,
-  type NodeChange,
-} from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
-import { ancestors } from '@forge/workflow';
-import {
-  type Binding,
-  type Field,
-  type Json,
-  type ValidationIssue,
-  type WorkflowNode,
+import type {
+  JsonObject,
+  NodeDefinition,
+  ValidationIssue,
+  WorkflowDefinition,
+  WorkflowNode,
+  WorkspaceSettings,
 } from '@forge/contracts';
-import {
-  api,
-  download,
-  post,
-  pretty,
-  type Connection,
-  type NodeDefinition,
-  type Note,
-  type Workflow,
-  type WorkflowDefinition,
-} from './lib';
-import { Empty, ErrorMessage, Icon, Loading, Modal, StepIcon } from './ui';
-import { DescribeDialog } from './workflow-create';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, download, post, registerPendingSave, type Connection, type Workflow } from './lib';
+import { ErrorMessage, Icon, Loading, Modal, StepIcon } from './ui';
+import { AIControls } from './ai-controls';
+import { TimezoneField } from './components/timezone-field';
+import { ConnectDialog, compatible } from './views/connections-view';
+import { OperationPicker } from './features/workflows/operation-picker';
+import { ScheduleSetup } from './features/workflows/schedule-setup';
+import { EmailSetup } from './features/workflows/email-setup';
+import { GmailSearchSetup } from './features/workflows/gmail-search-setup';
+import { OutlookSearchSetup } from './features/workflows/outlook-search-setup';
+import { FieldControl } from './features/workflows/field-control';
+import { DataValues, InlineRun, StepRunData } from './features/workflows/inline-run';
 
-type FlowNode = Node<{ label: string; type: string; issue: boolean }, 'step'>;
-function FlowStep({ data, selected }: NodeProps<FlowNode>) {
-  return (
-    <div className={`flow-step ${selected ? 'selected' : ''} ${data.issue ? 'has-issue' : ''}`}>
-      <Handle type="target" position={Position.Left} />
-      <StepIcon type={data.type} />
-      <span>
-        <small>{data.type.split('.')[0]}</small>
-        <strong>{data.label}</strong>
-      </span>
-      {data.type === 'logic.condition' ? (
-        <>
-          <Handle id="true" type="source" position={Position.Right} style={{ top: '30%' }} />
-          <Handle id="false" type="source" position={Position.Right} style={{ top: '75%' }} />
-          <small className="branch-label">yes / no</small>
-        </>
-      ) : (
-        <Handle type="source" position={Position.Right} id="out" />
-      )}
-    </div>
-  );
+function scheduledTime(value: string, timezone: string) {
+  try {
+    return new Date(value).toLocaleString(undefined, { timeZone: timezone });
+  } catch {
+    return 'Choose a valid timezone';
+  }
 }
-const nodeTypes = { step: FlowStep };
-const initialInput = {
-  text: 'We discussed the launch. Maya will finish the design by Friday. Arun will test signup. Our next meeting is Monday.',
-};
 
 export function Builder({
   id,
@@ -74,146 +40,219 @@ export function Builder({
   onRun: () => void;
   readOnly?: boolean;
 }) {
-  const [workflow, setWorkflow] = useState<Workflow>();
-  const [graph, setGraph] = useState<WorkflowDefinition>();
-  const [name, setName] = useState('');
-  const [catalog, setCatalog] = useState<NodeDefinition[]>([]);
-  const [connections, setConnections] = useState<Connection[]>([]);
-  const [notes, setNotes] = useState<Note[]>([]);
-  const [selected, setSelected] = useState('');
-  const [mode, setMode] = useState<'steps' | 'canvas'>('steps');
-  const [error, setError] = useState('');
-  const [saveState, setSaveState] = useState('Saved');
-  const [issues, setIssues] = useState<ValidationIssue[]>([]);
-  const [add, setAdd] = useState(false);
-  const [query, setQuery] = useState('');
-  const [describe, setDescribe] = useState(false);
-  const [confirm, setConfirm] = useState<'run' | 'preview' | 'enable'>();
-  const [input, setInput] = useState(pretty(initialInput));
-  const [busy, setBusy] = useState(false);
-  const [webhook, setWebhook] = useState('');
-  const graphRef = useRef(graph);
-  const nameRef = useRef(name);
-  const revision = useRef(0);
-  const saved = useRef('');
-  const saving = useRef<Promise<void> | null>(null);
-  const [undo, setUndo] = useState<WorkflowDefinition[]>([]);
-  const [redo, setRedo] = useState<WorkflowDefinition[]>([]);
-  graphRef.current = graph;
-  nameRef.current = name;
+  const [workflow, setWorkflow] = useState<Workflow>(),
+    [catalog, setCatalog] = useState<NodeDefinition[]>([]),
+    [connections, setConnections] = useState<Connection[]>([]),
+    [defaults, setDefaults] = useState<WorkspaceSettings>();
+  const [replacingTrigger, setReplacingTrigger] = useState(false);
+  const [selected, setSelected] = useState(''),
+    [picker, setPicker] = useState(false),
+    [tab, setTab] = useState<'setup' | 'data'>('setup'),
+    [issues, setIssues] = useState<ValidationIssue[]>([]),
+    [error, setError] = useState(''),
+    [notice, setNotice] = useState(''),
+    [busy, setBusy] = useState(false),
+    [saveStatus, setSaveStatus] = useState('Saved'),
+    [connectApp, setConnectApp] = useState(''),
+    [confirm, setConfirm] = useState<'run' | 'enable'>(),
+    [input, setInput] = useState<JsonObject>({ text: '' }),
+    [samples, setSamples] = useState<JsonObject[]>([]),
+    [runId, setRunId] = useState('');
+  const current = useRef(workflow);
+  current.current = workflow;
+  const saved = useRef(''),
+    revision = useRef(0),
+    pending = useRef<Promise<void> | null>(null);
   useEffect(() => {
+    let active = true;
     void Promise.all([
       api<Workflow>(`workflows/${id}`),
       api<NodeDefinition[]>('catalog'),
       api<Connection[]>('connections'),
-      api<Note[]>('notes'),
+      api<WorkspaceSettings>('settings'),
     ])
-      .then(([w, c, con, n]) => {
+      .then(([w, c, cs, s]) => {
+        if (!active) return;
         setWorkflow(w);
-        setGraph(w.draft);
-        setName(w.name);
         setCatalog(c);
-        setConnections(con);
-        setNotes(n);
-        setSelected(w.draft.nodes[0]?.id ?? '');
-        if (w.draft.nodes.some((n) => n.type === 'data.csv.parse'))
-          setInput(pretty({ text: 'message\nPlease send the invoice\nLunch tomorrow?' }));
-        if (w.draft.nodes.some((n) => n.type === 'trigger.webhook'))
-          setInput(pretty({ body: { name: 'Alex', email: 'alex@example.com', message: 'Hello' } }));
-        revision.current = w.revision;
+        setConnections(cs);
+        setDefaults(s);
+        setSelected(w.draft.nodes[0]?.id || '');
+        setPicker(!w.draft.nodes.length);
         saved.current = JSON.stringify({ name: w.name, definition: w.draft });
+        revision.current = w.revision;
       })
       .catch((e) => setError(e.message));
-  }, [id, readOnly]);
+    return () => {
+      active = false;
+    };
+  }, [id]);
+  useEffect(() => {
+    let active = true;
+    const timer = setInterval(() => {
+      void api<Workflow>(`workflows/${id}`)
+        .then((r) => {
+          if (active)
+            setWorkflow((w) =>
+              w
+                ? {
+                    ...w,
+                    enabled: r.enabled,
+                    triggerStatus: r.triggerStatus,
+                    sourceStatus: r.sourceStatus,
+                    nextRun: r.nextRun,
+                    pendingEvents: r.pendingEvents,
+                  }
+                : w,
+            );
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [id]);
   const save = useCallback(async () => {
-    if (saving.current) await saving.current;
-    const definition = graphRef.current;
-    if (!definition) return;
-    const snapshot = JSON.stringify({ name: nameRef.current, definition });
-    if (readOnly || snapshot === saved.current) return;
-    setSaveState('Saving…');
+    if (pending.current) await pending.current;
+    const w = current.current;
+    if (!w || readOnly) return;
+    const snapshot = JSON.stringify({ name: w.name, definition: w.draft });
+    if (snapshot === saved.current) return;
+    setSaveStatus('Saving…');
     const work = api<{ revision: number }>(`workflows/${id}`, {
       method: 'PATCH',
-      body: { name: nameRef.current, definition, revision: revision.current },
+      body: { name: w.name, definition: w.draft, revision: revision.current },
     })
-      .then((result) => {
-        revision.current = result.revision;
+      .then((r) => {
+        revision.current = r.revision;
         saved.current = snapshot;
-        setSaveState('Saved');
+        setSaveStatus('Saved');
       })
       .catch((e) => {
-        setSaveState('Save failed');
+        setSaveStatus('Save failed');
         setError(e.message);
         throw e;
       });
-    saving.current = work;
+    pending.current = work;
     try {
       await work;
     } finally {
-      saving.current = null;
+      pending.current = null;
     }
-  }, [id]);
+  }, [id, readOnly]);
   useEffect(() => registerPendingSave(save), [save]);
   useEffect(() => {
-    if (!graph) return;
-    if (JSON.stringify({ name, definition: graph }) !== saved.current)
-      setSaveState('Unsaved changes');
-    const timer = setTimeout(() => {
-      void save().catch(() => {});
-    }, 1000);
+    if (!workflow || readOnly) return;
+    setSaveStatus(
+      JSON.stringify({ name: workflow.name, definition: workflow.draft }) === saved.current
+        ? 'Saved'
+        : 'Unsaved changes',
+    );
+    const timer = setTimeout(() => void save().catch(() => {}), 700);
     return () => clearTimeout(timer);
-  }, [graph, name, save]);
-  useEffect(
-    () => () => {
-      void save().catch(() => {});
-    },
-    [save],
-  );
+  }, [workflow, save, readOnly]);
   useEffect(() => {
-    const leave = (e: BeforeUnloadEvent) => {
-      if (JSON.stringify({ name: nameRef.current, definition: graphRef.current }) !== saved.current)
+    const warn = (e: BeforeUnloadEvent) => {
+      const w = current.current;
+      if (w && JSON.stringify({ name: w.name, definition: w.draft }) !== saved.current)
         e.preventDefault();
     };
-    window.addEventListener('beforeunload', leave);
-    return () => window.removeEventListener('beforeunload', leave);
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
   }, []);
-  function change(next: WorkflowDefinition, history = true) {
+  if (!workflow || !defaults)
+    return error ? <ErrorMessage message={error} /> : <Loading text="Opening workflow…" />;
+  const graph = workflow.draft,
+    node = graph.nodes.find((n) => n.id === selected),
+    definition = catalog.find((n) => n.type === node?.type),
+    optionalFields = definition?.fields.filter(
+      (f) =>
+        f.advanced &&
+        ![
+          'connectionId',
+          'connectionIds',
+          'model',
+          'timezone',
+          'filterMode',
+          'from',
+          'to',
+          'subject',
+          'bodyContains',
+          'label',
+          'query',
+          'hasAttachment',
+        ].includes(f.key),
+    ) ?? [],
+    trigger = graph.nodes.find((n) => n.type.startsWith('trigger.'));
+  const branching = graph.nodes.some((n) => ['logic.condition', 'logic.split', 'logic.join'].includes(n.type));
+  function change(next: WorkflowDefinition) {
     if (readOnly) return;
-    if (graph && history) {
-      setUndo((old) => [...old.slice(-49), structuredClone(graph)]);
-      setRedo([]);
-    }
-    setGraph(next);
+    next = {
+      ...next,
+      nodes: next.nodes.map((n) =>
+        n.type === 'trigger.schedule'
+          ? { ...n, config: { ...n.config, timezone: next.settings.timezone } }
+          : n,
+      ),
+    };
+    setWorkflow((w) => (w ? { ...w, draft: next } : w));
     setIssues([]);
+    setNotice('');
+    setSamples([]);
   }
-  function updateNode(next: WorkflowNode) {
-    if (graph)
-      change({
-        ...graph,
-        ...(next.type === 'trigger.schedule' && next.config.timezone
-          ? { settings: { ...graph.settings, timezone: String(next.config.timezone) } }
-          : {}),
-        nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)),
-      });
+  function update(next: WorkflowNode) {
+    change({ ...graph, nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)) });
   }
-  function addNode(type: string) {
-    if (!graph) return;
-    const meta = catalog.find((n) => n.type === type)!;
-    const nodeId = `step_${crypto.randomUUID().slice(0, 8)}`;
-    const previous = graph.nodes.at(-1);
+  function add(meta: NodeDefinition) {
     const next: WorkflowNode = {
-      id: nodeId,
-      type,
+      id: 'step_' + crypto.randomUUID().slice(0, 8),
+      type: meta.type,
       version: 1,
       label: meta.label,
+      inputs: {},
       config: Object.fromEntries(
         meta.fields
           .filter((f) => f.target === 'config' && f.default !== undefined)
           .map((f) => [f.key, structuredClone(f.default!)]),
       ),
-      inputs: {},
-      position: { x: (previous?.position?.x ?? 80) + 300, y: previous?.position?.y ?? 120 },
     };
+    if (meta.type === 'trigger.schedule')
+      next.config = { cron: '0 9 * * *', timezone: graph.settings.timezone };
+    const cs = connections.filter((c) => compatible(c, meta.app || ''));
+    const defaultId =
+      defaults?.defaultConnections?.[meta.app || ''] || (cs.length === 1 ? cs[0]?.id : '');
+    if (meta.type === 'trigger.gmail')
+      next.config = { connectionIds: defaultId ? [defaultId] : [], filterMode: 'all' };
+    else if (meta.connectionKind && defaultId) next.config.connectionId = defaultId;
+    if (replacingTrigger && graph.nodes[0]) {
+      next.id = graph.nodes[0].id;
+      change({ ...graph, nodes: [next, ...graph.nodes.slice(1)] });
+      setReplacingTrigger(false);
+      setSelected(next.id);
+      setPicker(false);
+      setTab('setup');
+      return;
+    }
+    const previous = graph.nodes.at(-1);
+    for (const field of meta.fields.filter((f) => f.target === 'inputs')) {
+      const preferred =
+        graph.nodes
+          .slice()
+          .reverse()
+          .find((n) => n.type.startsWith('ai.')) || previous;
+      if (
+        preferred &&
+        ['text', 'subject', 'id'].includes(field.key) &&
+        catalog.find((n) => n.type === preferred.type)?.outputs.includes(field.key)
+      )
+        next.inputs[field.key] = {
+          kind: 'reference',
+          nodeId: preferred.id,
+          path: field.key,
+          format: 'none',
+        };
+    }
     change({
       ...graph,
       nodes: [...graph.nodes, next],
@@ -223,1292 +262,718 @@ export function Builder({
             {
               id: crypto.randomUUID(),
               source: previous.id,
+              target: next.id,
               sourcePort: previous.type === 'logic.condition' ? 'true' : 'out',
-              target: nodeId,
               targetPort: 'in',
             },
           ]
         : graph.edges,
     });
-    setSelected(nodeId);
-    setAdd(false);
+    setSelected(next.id);
+    setPicker(false);
+    setTab('setup');
   }
-  async function validate() {
-    try {
-      const result = await post<{ issues: ValidationIssue[] }>(`workflows/${id}/validate`, {
-        definition: graph,
-      });
-      setIssues(result.issues);
-      if (result.issues[0]?.nodeId) setSelected(result.issues[0].nodeId);
-      return result.issues;
-    } catch (e) {
-      setError((e as Error).message);
-      return [{ message: 'Validation failed.' }];
+  function remove() {
+    if (!node || node.type.startsWith('trigger.')) return;
+    if (
+      graph.nodes.some((n) =>
+        Object.values(n.inputs).some((b) => b.kind === 'reference' && b.nodeId === node.id),
+      )
+    ) {
+      setError('Another step uses this output. Change that step’s input before removing it.');
+      return;
     }
+    const incoming = graph.edges.filter((e) => e.target === node.id),
+      outgoing = graph.edges.filter((e) => e.source === node.id);
+    if (incoming.length > 1 || outgoing.length > 1) {
+      setError('This branching step cannot be removed from the simple editor because another step depends on its branches.');
+      return;
+    }
+    change({
+      ...graph,
+      nodes: graph.nodes.filter((n) => n.id !== node.id),
+      edges: [
+        ...graph.edges.filter((e) => e.source !== node.id && e.target !== node.id),
+        ...incoming.flatMap((a) =>
+          outgoing.map((b) => ({ ...a, id: crypto.randomUUID(), target: b.target })),
+        ),
+      ],
+    });
+    setSelected('');
   }
-  async function execute() {
+  function moveStep(delta: number) {
+    if (!node || branching) return;
+    const from = graph.nodes.findIndex((n) => n.id === node.id),
+      to = from + delta;
+    if (from < 1 || to < 1 || to >= graph.nodes.length) return;
+    const nodes = [...graph.nodes];
+    [nodes[from], nodes[to]] = [nodes[to]!, nodes[from]!];
+    if (
+      nodes.some((n, i) =>
+        Object.values(n.inputs).some(
+          (b) =>
+            b.kind === 'reference' &&
+            b.nodeId !== '$input' &&
+            nodes.findIndex((x) => x.id === b.nodeId) >= i,
+        ),
+      )
+    ) {
+      setError(
+        'This move would place an action before the output it uses. Change its input first.',
+      );
+      return;
+    }
+    change({
+      ...graph,
+      nodes,
+      edges: nodes.slice(1).map((n, i) => ({
+        id: crypto.randomUUID(),
+        source: nodes[i]!.id,
+        target: n.id,
+        sourcePort: 'out',
+        targetPort: 'in',
+      })),
+    });
+  }
+  async function check() {
+    setError('');
+    await save();
+    const result = await post<{ issues: ValidationIssue[] }>(`workflows/${id}/validate`, {
+      definition: current.current!.draft,
+    });
+    setIssues(result.issues);
+    setNotice(
+      result.issues.length
+        ? ''
+        : 'Setup looks good. Test the workflow to verify processing and delivery.',
+    );
+    if (result.issues.length) setConfirm(undefined);
+    if (result.issues[0]?.nodeId) {
+      setSelected(result.issues[0].nodeId);
+      setPicker(false);
+    }
+    return !result.issues.length;
+  }
+  async function sample(): Promise<JsonObject | undefined> {
     setBusy(true);
     setError('');
     try {
       await save();
-      if (confirm === 'enable') {
-        const result = await post(`workflows/${id}/enable`, { revision: revision.current });
-        if (!result.ok) {
-          setIssues(result.issues);
-          setConfirm(undefined);
-          return;
-        }
-        setWorkflow((w) => (w ? { ...w, enabled: true } : w));
-        if (graph?.nodes.some((n) => n.type === 'trigger.webhook')) setWebhook(result.webhookToken);
-      } else {
-        const result = await post(`workflows/${id}/runs`, {
-          preview: confirm === 'preview',
-          input: JSON.parse(input),
-        });
-        if (result.issues) {
-          setIssues(result.issues);
-          setConfirm(undefined);
-          return;
-        }
+      const result = await post<{
+        samples: JsonObject[];
+        errors: { connectionId: string; message: string }[];
+      }>(`workflows/${id}/sample`, { definition: current.current!.draft });
+      setSamples(result.samples);
+      if (result.samples[0]) setInput(result.samples[0]);
+      setNotice(
+        result.samples.length
+          ? 'Sample loaded. No sends or live checkpoints changed.'
+          : 'No existing email matches these filters. Try another selected inbox or filter.',
+      );
+      if (result.errors.length)
+        setError(
+          result.errors
+            .map(
+              (e) =>
+                `${connections.find((c) => c.id === e.connectionId)?.name || e.connectionId}: ${e.message}`,
+            )
+            .join('; '),
+        );
+      return result.samples[0];
+    } catch (e) {
+      setConfirm(undefined);
+      setError((e as Error).message);
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function execute(preview: boolean) {
+    setBusy(true);
+    setError('');
+    try {
+      let runInput = input;
+      if (trigger?.type === 'trigger.gmail' && !runInput.id) {
+        const loaded = await sample();
+        if (!loaded?.id)
+          throw new Error('No matching sample email was found. Adjust the inbox or filters and try again.');
+        runInput = loaded;
+      }
+      if (!(await check())) return;
+      const r = await post<{ id?: string; issues?: ValidationIssue[] }>(`workflows/${id}/runs`, {
+        preview,
+        input: runInput,
+      });
+      if (r.issues) {
+        setIssues(r.issues);
+        return;
+      }
+      if (r.id) {
+        setRunId(r.id);
         onRun();
       }
       setConfirm(undefined);
     } catch (e) {
+      setConfirm(undefined);
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
-  const selectedNode = graph?.nodes.find((n) => n.id === selected);
-  const definition = catalog.find((n) => n.type === selectedNode?.type);
-  const nodes: FlowNode[] = useMemo(
-    () =>
-      graph?.nodes.map((n, i) => ({
-        id: n.id,
-        type: 'step' as const,
-        position: n.position ?? { x: i * 300 + 80, y: 120 },
-        data: {
-          label: n.label,
-          type: n.type,
-          issue: issues.some((issue) => issue.nodeId === n.id),
-        },
-        selected: n.id === selected,
-      })) ?? [],
-    [graph, selected, issues],
-  );
-  if (!graph || !workflow)
-    return error ? <ErrorMessage message={error} /> : <Loading text="Opening your workflow…" />;
-  if (readOnly)
-    return (
-      <div className="builder">
-        <header className="builder-heading">
-          <button className="button secondary" onClick={onBack}>
-            Back to workflows
-          </button>
-          <h1>{workflow.name}</h1>
-        </header>
-        <p className="field-note">
-          Viewer access · you can inspect this workflow and its run history. Ask the owner for
-          editor access to make changes or run it.
-        </p>
-        <div className="guided-steps">
-          {graph.nodes.map((node, i) => (
-            <section className="settings-card" key={node.id}>
-              <h3>
-                {i + 1}. {node.label}
-              </h3>
-              <p>{catalog.find((n) => n.type === node.type)?.description}</p>
-              <details>
-                <summary>Step configuration and inputs</summary>
-                <pre>{pretty({ config: node.config, inputs: node.inputs })}</pre>
-              </details>
-            </section>
-          ))}
-        </div>
-        <details className="technical-details">
-          <summary>Workflow definition</summary>
-          <pre>{pretty(graph)}</pre>
-        </details>
-      </div>
-    );
-  const destinations = graph.nodes.filter(
-    (n) => catalog.find((d) => d.type === n.type)?.effect === 'write',
-  );
+  async function enable() {
+    setBusy(true);
+    try {
+      if (!(await check())) return;
+      const r = await post<any>(`workflows/${id}/enable`, { revision: revision.current });
+      if (r.issues?.length) {
+        setIssues(r.issues);
+        return;
+      }
+      setWorkflow((w) => (w ? { ...w, enabled: true, publishedId: r.versionId } : w));
+      setNotice(
+        r.webhookToken && trigger?.type === 'trigger.webhook'
+          ? `Webhook token (save now): ${r.webhookToken}`
+          : 'Turned on. Trigger checks start in the background; keep this computer and its services running.',
+      );
+      setConfirm(undefined);
+    } catch (e) {
+      setConfirm(undefined);
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
-    <div className="builder">
-      <header className="builder-heading">
-        <button
-          className="icon-button"
-          aria-label="Back to workflows"
-          onClick={() =>
-            void save()
-              .then(onBack)
-              .catch(() => {})
-          }
-        >
-          <Icon name="ArrowRight" className="back-arrow" />
-        </button>
-        <div className="builder-title">
+    <div className="simple-builder">
+      <button
+        className="text-button"
+        onClick={() =>
+          void save()
+            .then(onBack)
+            .catch(() => {})
+        }
+      >
+        ← All workflows
+      </button>
+      <header className="simple-builder-heading">
+        <div>
           <input
             aria-label="Workflow name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
+            className="workflow-name-input"
+            disabled={readOnly}
+            value={workflow.name}
+            onChange={(e) => setWorkflow({ ...workflow, name: e.target.value })}
           />
-          <span>
-            <span className={`health-dot ${saveState === 'Saved' ? 'online' : ''}`} />
-            {saveState}
-            <span>·</span>
-            {workflow.enabled ? 'Active version + editable draft' : 'Draft'}
-          </span>
+          <small>
+            {saveStatus} ·{' '}
+            {workflow.enabled
+              ? 'Live version running; publish edits with Apply changes'
+              : 'Draft / Off — saved, but automatic triggers are not running'}
+          </small>
         </div>
         <div className="button-group">
-          <button className="button secondary compact" onClick={() => setDescribe(true)}>
-            <Icon name="Sparkles" size={15} />
-            Ask AI
-          </button>
-          <button
-            className="button secondary compact"
-            onClick={() => {
-              setConfirm('preview');
-              setError('');
-            }}
-          >
-            <Icon name="Play" size={15} />
-            Preview
-          </button>
-          <button
-            className="button primary compact"
-            onClick={() => {
-              setConfirm('run');
-              setError('');
-            }}
-          >
-            <Icon name="Play" size={15} />
-            Run now
-          </button>
-          {workflow.enabled ? (
-            <button
-              className="button secondary compact"
-              onClick={() =>
-                void post(`workflows/${id}/disable`).then(() =>
-                  setWorkflow({ ...workflow, enabled: false }),
-                )
-              }
-            >
-              Disable
-            </button>
-          ) : (
-            <button
-              className="button dark compact"
-              onClick={() => {
-                setConfirm('enable');
-                setError('');
-              }}
-            >
-              Enable
-              <Icon name="Zap" size={14} />
-            </button>
-          )}
-        </div>
-      </header>
-      <details className="workflow-preferences">
-        <summary>Workflow settings · timezone and AI</summary>
-        <label>
-          Workflow timezone
-          <input
-            aria-label="Workflow timezone"
-            disabled={readOnly}
-            value={graph.settings.timezone}
-            onChange={(e) =>
-              change({
-                ...graph,
-                settings: { ...graph.settings, timezone: e.target.value },
-                nodes: graph.nodes.map((n) =>
-                  n.type === 'trigger.schedule'
-                    ? { ...n, config: { ...n.config, timezone: e.target.value } }
-                    : n,
-                ),
-              })
-            }
-          />
-        </label>
-        <AIControls
-          value={graph.settings.ai}
-          readOnly={readOnly}
-          onChange={(ai) => change({ ...graph, settings: { ...graph.settings, ai } })}
-        />
-      </details>
-
-      <div className="builder-toolbar">
-        <div className="segmented">
-          <button className={mode === 'steps' ? 'active' : ''} onClick={() => setMode('steps')}>
-            <Icon name="List" size={15} />
-            Guided steps
-          </button>
-          <button className={mode === 'canvas' ? 'active' : ''} onClick={() => setMode('canvas')}>
-            <Icon name="Workflow" size={15} />
-            Canvas
-          </button>
-        </div>
-        <div className="toolbar-actions">
-          <button
-            className="icon-button"
-            aria-label="Undo"
-            disabled={!undo.length}
-            onClick={() => {
-              const previous = undo.at(-1);
-              if (previous) {
-                setRedo((r) => [...r, graph]);
-                setGraph(previous);
-                setUndo((u) => u.slice(0, -1));
-              }
-            }}
-          >
-            <Icon name="Undo2" size={16} />
-          </button>
-          <button
-            className="icon-button redo-button"
-            aria-label="Redo"
-            disabled={!redo.length}
-            onClick={() => {
-              const next = redo.at(-1);
-              if (next) {
-                setUndo((u) => [...u, graph]);
-                setGraph(next);
-                setRedo((r) => r.slice(0, -1));
-              }
-            }}
-          >
-            <Icon name="Undo2" size={16} />
-          </button>
-          <span className="toolbar-divider" />
-          <button className="text-button" onClick={() => void validate()}>
-            <Icon name="CheckCircle2" size={15} />
-            Check setup
-          </button>
-          <button
-            className="icon-button"
-            title="Export workflow"
-            onClick={() =>
-              void save()
-                .then(() => api(`workflows/${id}/export`))
-                .then((data) => download(`${name}.json`, data))
-                .catch((e) => setError(e.message))
-            }
-          >
-            <Icon name="Download" size={16} />
-          </button>
-        </div>
-      </div>
-      {error && (
-        <div className="builder-notice">
-          <ErrorMessage message={error} />
-        </div>
-      )}
-      {issues.length > 0 && (
-        <div className="validation-banner">
-          <Icon name="CircleHelp" size={17} />
-          <span>
-            {issues.length} {issues.length === 1 ? 'detail needs' : 'details need'} your attention.
+          <span className={`workflow-state ${workflow.enabled ? 'is-on' : 'is-off'}`} role="status">
+            Automatic triggers: {workflow.enabled ? 'On' : 'Off'}
           </span>
-          <button className="text-button" onClick={() => setIssues([])}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      <div className="builder-body">
-        <section className="builder-workspace">
-          {mode === 'steps' ? (
-            <div className="guided-view">
-              <div className="guided-intro">
-                <span className="eyebrow">ONE STEP AT A TIME</span>
-                <h2>Here’s how your workflow works.</h2>
-                <p>Choose a step to fill in its details. Add more as you go.</p>
-              </div>
-              <div className="guided-steps">
-                {graph.nodes.map((node, index) => (
-                  <div className="guided-step-wrap" key={node.id}>
-                    <button
-                      className={`guided-step ${selected === node.id ? 'selected' : ''}`}
-                      onClick={() => setSelected(node.id)}
-                    >
-                      <span className="step-number">{index + 1}</span>
-                      <StepIcon type={node.type} />
-                      <span className="guided-step-title">
-                        <strong>{node.label}</strong>
-                        <small>{catalog.find((d) => d.type === node.type)?.description}</small>
-                      </span>
-                      {issues.some((i) => i.nodeId === node.id) ? (
-                        <span className="needs-setup">Needs setup</span>
-                      ) : (
-                        <Icon name="ChevronRight" size={17} />
-                      )}
-                    </button>
-                    {index < graph.nodes.length - 1 && (
-                      <div className="guided-connector">
-                        <Icon name="ArrowDown" size={15} />
-                        <small>
-                          {graph.edges.filter((e) => e.source === node.id).length > 1
-                            ? 'Parallel branches · see canvas'
-                            : node.type === 'logic.condition'
-                              ? 'Conditional branch · see canvas'
-                              : ''}
-                        </small>
-                      </div>
-                    )}
-                  </div>
-                ))}
-                <button
-                  className="add-step-button"
-                  onClick={() => {
-                    setQuery('');
-                    setAdd(true);
-                  }}
-                >
-                  <Icon name="Plus" size={19} />
-                  Add a step
-                </button>
-              </div>
-              <div className="guided-tip">
-                <Icon name="CircleHelp" size={16} />
-                Your workflow stays a draft until you enable it. Preview is a good place to start.
-              </div>
-            </div>
-          ) : (
-            <div className="canvas-wrap">
-              <ReactFlow<FlowNode>
-                nodes={nodes}
-                edges={graph.edges.map((e) => ({
-                  id: e.id,
-                  source: e.source,
-                  target: e.target,
-                  sourceHandle: e.sourcePort,
-                  animated: false,
-                  label:
-                    e.sourcePort === 'out' ? undefined : e.sourcePort === 'true' ? 'Yes' : 'No',
-                  style: { stroke: '#a6b7ae', strokeWidth: 2 },
-                }))}
-                nodeTypes={nodeTypes}
-                onNodeClick={(_, node) => setSelected(node.id)}
-                onNodeDragStop={(_, node) =>
-                  change({
-                    ...graph,
-                    nodes: graph.nodes.map((n) =>
-                      n.id === node.id ? { ...n, position: node.position } : n,
-                    ),
-                  })
-                }
-                onConnect={(connection: FlowConnection) =>
-                  change({
-                    ...graph,
-                    edges: [
-                      ...graph.edges,
-                      {
-                        id: crypto.randomUUID(),
-                        source: connection.source,
-                        target: connection.target,
-                        sourcePort: (connection.sourceHandle ?? 'out') as 'out',
-                        targetPort: 'in',
-                      },
-                    ],
-                  })
-                }
-                onEdgesDelete={(edges) =>
-                  change({
-                    ...graph,
-                    edges: graph.edges.filter((e) => !edges.some((x) => x.id === e.id)),
-                  })
-                }
-                fitView
-                minZoom={0.3}
-                maxZoom={1.5}
-              >
-                <Background color="#d9dedb" gap={22} />
-                <Controls />
-              </ReactFlow>
-              <button
-                className="button primary canvas-add"
-                onClick={() => {
-                  setQuery('');
-                  setAdd(true);
-                }}
-              >
-                <Icon name="Plus" size={17} />
-                Add step
-              </button>
-            </div>
-          )}
-        </section>
-        <aside className="step-panel">
-          {selectedNode && definition ? (
-            <>
-              <div className="step-panel-heading">
-                <StepIcon type={selectedNode.type} />
-                <div>
-                  <span>{definition.category} step</span>
-                  <h3>{definition.label}</h3>
-                </div>
-              </div>
-              <div className="panel-tabs">
-                <span className="active">Setup</span>
-                <span>Input & output</span>
-              </div>
-              <div className="step-fields">
-                {selectedNode.type.startsWith('trigger.') && (
-                  <label>
-                    When should this start?
-                    <select
-                      aria-label="Starting trigger"
-                      value={selectedNode.type}
-                      onChange={(e) => {
-                        const meta = catalog.find((d) => d.type === e.target.value)!;
-                        updateNode({
-                          ...selectedNode,
-                          type: meta.type,
-                          label: meta.label,
-                          config: Object.fromEntries(
-                            meta.fields
-                              .filter((f) => f.target === 'config' && f.default !== undefined)
-                              .map((f) => [
-                                f.key,
-                                f.key === 'timezone'
-                                  ? graph.settings.timezone
-                                  : structuredClone(f.default!),
-                              ]),
-                          ),
-                          inputs: {},
-                        });
-                      }}
-                    >
-                      {catalog
-                        .filter((d) => d.category === 'trigger')
-                        .map((d) => (
-                          <option key={d.type} value={d.type}>
-                            {d.label}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                )}
-                <label>
-                  Step name
-                  <input
-                    value={selectedNode.label}
-                    onChange={(e) => updateNode({ ...selectedNode, label: e.target.value })}
-                  />
-                </label>
-                {definition.fields.map((field) => (
-                  <NodeField
-                    key={`${selectedNode.id}-${field.key}`}
-                    field={field}
-                    node={selectedNode}
-                    definition={definition}
-                    graph={graph}
-                    catalog={catalog}
-                    connections={connections}
-                    notes={notes}
-                    update={updateNode}
-                  />
-                ))}
-                {!definition.fields.length && (
-                  <div className="field-note">
-                    <Icon name="CheckCircle2" size={17} />
-                    <p>
-                      {selectedNode.type === 'trigger.manual'
-                        ? 'Ready to go. Add your sample input when you preview or run the workflow.'
-                        : selectedNode.type === 'trigger.webhook'
-                          ? 'Enable this workflow to get its private webhook URL and token.'
-                          : 'This step needs no additional settings.'}
-                    </p>
-                  </div>
-                )}
-                {issues
-                  .filter((i) => i.nodeId === selected)
-                  .map((issue, i) => (
-                    <ErrorMessage key={i} message={issue.message} />
-                  ))}
-                <details className="output-preview">
-                  <summary>Available output fields</summary>
-                  <div className="data-chips">
-                    {definition.outputs.map((key) => (
-                      <span key={key}>{key}</span>
-                    ))}
-                  </div>
-                  <p className="muted">
-                    These fields become available to later steps. Actual values appear in run
-                    history.
-                  </p>
-                </details>
-                <div className="step-actions">
-                  <button
-                    className="text-button"
-                    onClick={() => {
-                      const copy = {
-                        ...structuredClone(selectedNode),
-                        id: `step_${crypto.randomUUID().slice(0, 8)}`,
-                        label: `${selectedNode.label} (copy)`,
-                        position: {
-                          x: (selectedNode.position?.x ?? 0) + 300,
-                          y: (selectedNode.position?.y ?? 0) + 120,
-                        },
-                      };
-                      change({ ...graph, nodes: [...graph.nodes, copy] });
-                      setSelected(copy.id);
-                    }}
-                  >
-                    <Icon name="Copy" size={15} />
-                    Duplicate step
-                  </button>
-                  <button
-                    className="text-button danger"
-                    onClick={() => {
-                      change({
-                        ...graph,
-                        nodes: graph.nodes.filter((n) => n.id !== selected),
-                        edges: graph.edges.filter(
-                          (e) => e.source !== selected && e.target !== selected,
-                        ),
-                      });
-                      setSelected(graph.nodes.find((n) => n.id !== selected)?.id ?? '');
-                    }}
-                  >
-                    <Icon name="Trash2" size={15} />
-                    Remove
-                  </button>
-                </div>
-              </div>
-            </>
-          ) : (
-            <Empty
-              title="Choose a step"
-              text="Select a step to see what it does and fill in its settings."
-            />
-          )}
-        </aside>
-      </div>
-      {add && (
-        <Modal
-          title="What should happen next?"
-          subtitle="Choose an action. We’ll guide you through the details."
-          onClose={() => setAdd(false)}
-        >
-          <div className="node-picker">
-            <div className="search-input">
-              <Icon name="Search" size={16} />
-              <input
-                autoFocus
-                placeholder="Search steps, tasks, or apps…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
-            <div className="node-picker-list">
-              {catalog
-                .filter(
-                  (n) =>
-                    (!graph.nodes.some((x) => x.type.startsWith('trigger.')) ||
-                      n.category !== 'trigger') &&
-                    `${n.label} ${n.type}`.toLowerCase().includes(query.toLowerCase()),
-                )
-                .map((n) => (
-                  <button key={n.type} onClick={() => addNode(n.type)}>
-                    <StepIcon type={n.type} />
-                    <span>
-                      <strong>{n.label}</strong>
-                      <small>{n.category}</small>
-                    </span>
-                    <Icon name="Plus" size={16} />
-                  </button>
-                ))}
-            </div>
-          </div>
-        </Modal>
-      )}
-      {describe && (
-        <DescribeDialog
-          existing={graph}
-          onClose={() => setDescribe(false)}
-          onCreate={async (next) => {
-            change(next);
-            setDescribe(false);
-          }}
-        />
-      )}
-      {confirm && (
-        <Modal
-          title={
-            confirm === 'enable'
-              ? 'Ready to put this workflow to work?'
-              : confirm === 'preview'
-                ? 'Try it with sample data'
-                : 'Run this workflow now?'
-          }
-          subtitle={
-            confirm === 'preview'
-              ? 'AI and reads can run. Writes and sends are simulated and clearly marked.'
-              : confirm === 'enable'
-                ? 'Future trigger events will run automatically using this version.'
-                : 'This will perform real operations using the saved draft.'
-          }
-          onClose={() => setConfirm(undefined)}
-        >
-          <div className="run-confirm">
-            {confirm !== 'enable' && <RunInput graph={graph} value={input} onChange={setInput} />}
-            {confirm === 'enable' && (
-              <div className="field-note">
-                <Icon name="CalendarClock" />
-                <div>
-                  <strong>{graph.nodes.find((n) => n.type.startsWith('trigger.'))?.label}</strong>
-                  <p>
-                    {workflow.nextRun
-                      ? `Next scheduled time: ${new Date(workflow.nextRun).toLocaleString()}`
-                      : `Timezone: ${graph.settings.timezone}`}
-                  </p>
-                </div>
-              </div>
-            )}
-            <h4>
-              {destinations.length
-                ? 'This workflow can make these changes'
-                : 'This workflow reads and processes information'}
-            </h4>
-            {destinations.map((n) => (
-              <div className="destination" key={n.id}>
-                <StepIcon type={n.type} small />
-                <span>
-                  {n.label}
-                  <small>
-                    {String(n.config.to ?? n.config.chatId ?? n.config.spreadsheetId ?? '') ||
-                      connections.find((c) => c.id === n.config.connectionId)?.name ||
-                      'Your local workspace'}
-                  </small>
-                </span>
-              </div>
-            ))}
-            <ErrorMessage message={error} />
-            <div className="modal-actions">
+          {!readOnly && (
+            workflow.enabled ? (
               <button
                 className="button secondary"
                 disabled={busy}
-                onClick={() => setConfirm(undefined)}
+                onClick={() =>
+                  void post(`workflows/${id}/disable`)
+                    .then(() => {
+                      setWorkflow((w) => (w ? { ...w, enabled: false } : w));
+                      setNotice('Turned off. Automatic triggers are paused; your draft is kept.');
+                    })
+                    .catch((e) => setError(e.message))
+                }
               >
-                Cancel
+                Turn off
               </button>
-              <button className="button primary" disabled={busy} onClick={() => void execute()}>
-                <Icon
-                  name={busy ? 'LoaderCircle' : confirm === 'enable' ? 'Zap' : 'Play'}
-                  className={busy ? 'spin' : ''}
-                  size={16}
-                />
-                {confirm === 'enable'
-                  ? 'Enable workflow'
-                  : confirm === 'preview'
-                    ? 'Start preview'
-                    : 'Run now'}
+            ) : (
+              <button className="button secondary" disabled={busy} onClick={() => setConfirm('enable')}>
+                Turn on automatic triggers
               </button>
-            </div>
-          </div>
-        </Modal>
-      )}
-      {webhook && (
-        <Modal
-          title="Your webhook is ready"
-          subtitle="Save this token now. It is shown only once."
-          onClose={() => setWebhook('')}
-        >
-          <div className="run-confirm">
-            <label>
-              Local URL
-              <input readOnly value={`${window.location.origin}/api/v1/hooks/${id}`} />
-            </label>
-            <label>
-              Authorization header
-              <textarea readOnly value={`Bearer ${webhook}`} rows={2} />
-            </label>
-            <p className="muted">
-              Send JSON with this Authorization header. External services cannot reach this local
-              URL without additional hosting.
-            </p>
-            <button className="button primary" onClick={() => setWebhook('')}>
-              Saved it
-            </button>
-          </div>
-        </Modal>
-      )}
-    </div>
-  );
-}
-
-function NodeField({
-  field,
-  node,
-  definition,
-  graph,
-  catalog,
-  connections,
-  notes,
-  update,
-}: {
-  field: Field;
-  node: WorkflowNode;
-  definition: NodeDefinition;
-  graph: WorkflowDefinition;
-  catalog: NodeDefinition[];
-  connections: Connection[];
-  notes: Note[];
-  update: (node: WorkflowNode) => void;
-}) {
-  const binding = node.inputs[field.key];
-  const value =
-    field.target === 'config'
-      ? node.config[field.key]
-      : binding?.kind === 'constant'
-        ? binding.value
-        : undefined;
-  const [mapping, setMapping] = useState(binding?.kind === 'reference');
-  const [advanced, setAdvanced] = useState(false);
-  const [resources, setResources] = useState<{ id: string; name: string }[]>([]);
-  const [resourceError, setResourceError] = useState('');
-  const [jsonText, setJsonText] = useState(pretty(value ?? (field.kind === 'json' ? {} : '')));
-  const [invalid, setInvalid] = useState('');
-  useEffect(() => {
-    setJsonText(pretty(value ?? {}));
-    setInvalid('');
-  }, [value]);
-  function setValue(next: Json) {
-    update(
-      field.target === 'config'
-        ? { ...node, config: { ...node.config, [field.key]: next } }
-        : { ...node, inputs: { ...node.inputs, [field.key]: { kind: 'constant', value: next } } },
-    );
-  }
-  function setBinding(next: Binding) {
-    update({ ...node, inputs: { ...node.inputs, [field.key]: next } });
-  }
-  const prior = ancestors(graph, node.id);
-  const choices = [
-    ...graph.nodes
-      .filter((n) => prior.has(n.id))
-      .flatMap((n) =>
-        (catalog.find((d) => d.type === n.type)?.outputs ?? []).map((key) => ({
-          nodeId: n.id,
-          path: key,
-          label: `${n.label} → ${key}`,
-        })),
-      ),
-    ...['text', 'body', 'items', 'id', 'item', 'index'].map((key) => ({
-      nodeId: '$input',
-      path: key,
-      label: `Workflow input → ${key}`,
-    })),
-  ];
-  if (field.advanced && !advanced)
-    return (
-      <button className="text-button advanced-field" onClick={() => setAdvanced(true)}>
-        Advanced: {field.label}
-        <Icon name="ChevronDown" size={13} />
-      </button>
-    );
-  let control;
-  if (mapping && field.target === 'inputs')
-    control = (
-      <>
-        <select
-          aria-label={field.label}
-          value={binding?.kind === 'reference' ? `${binding.nodeId}|${binding.path}` : ''}
-          onChange={(e) => {
-            const [nodeId, path] = e.target.value.split('|');
-            if (nodeId) setBinding({ kind: 'reference', nodeId, path: path ?? '', format: 'none' });
-          }}
-        >
-          <option value="">Choose an earlier output…</option>
-          {choices.map((c) => (
-            <option key={`${c.nodeId}|${c.path}`} value={`${c.nodeId}|${c.path}`}>
-              {c.label}
-            </option>
-          ))}
-        </select>
-        {binding?.kind === 'reference' && (
-          <>
-            <input
-              aria-label="Output field path"
-              placeholder="Field path, e.g. data.name"
-              value={binding.path}
-              onChange={(e) => setBinding({ ...binding, path: e.target.value })}
-            />
-            <select
-              aria-label="Format mapped value"
-              value={binding.format}
-              onChange={(e) => setBinding({ ...binding, format: e.target.value as any })}
-            >
-              {['none', 'text', 'upper', 'lower', 'json', 'date'].map((format) => (
-                <option key={format}>{format}</option>
-              ))}
-            </select>
-          </>
-        )}
-      </>
-    );
-  else if (field.kind === 'connection')
-    control = (
-      <select
-        aria-label={field.label}
-        value={String(value ?? '')}
-        onChange={(e) => setValue(e.target.value)}
-      >
-        <option value="">Choose an account…</option>
-        {connections
-          .filter(
-            (c) =>
-              c.kind ===
-                (node.type.startsWith('ai.')
-                  ? node.config.provider || graph.settings.ai?.provider
-                  : definition.connectionKind) &&
-              (!c.apps ||
-                c.apps.includes(
-                  node.type.startsWith('trigger.')
-                    ? node.type.split('.')[1]!
-                    : node.type.split('.')[0]!,
-                )),
-          )
-          .map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name} ({c.status})
-            </option>
-          ))}
-      </select>
-    );
-  else if (field.kind === 'resource')
-    control = (
-      <div className="resource-control">
-        <select
-          aria-label={field.label}
-          value={String(value ?? '')}
-          onChange={(e) => setValue(e.target.value)}
-        >
-          <option value="">Choose {field.label.toLowerCase()}</option>
-          {value && !resources.some((r) => String(r.id) === String(value)) && (
-            <option value={String(value)}>{String(value)}</option>
-          )}
-          {resources.map((r) => (
-            <option key={r.id} value={String(r.id)}>
-              {r.name}
-            </option>
-          ))}
-        </select>
-        <button
-          className="text-button"
-          type="button"
-          disabled={!node.config.connectionId}
-          onClick={() =>
-            void api<any[]>(
-              `connections/${node.config.connectionId}/resources?kind=${field.resourceKind}${field.resourceParent ? `&value=${encodeURIComponent(String(node.config[field.resourceParent] ?? ''))}` : ''}`,
             )
-              .then(setResources)
-              .then(() => setResourceError(''))
-              .catch((e) => setResourceError(e.message))
-          }
-        >
-          Load choices
-        </button>
-        <ErrorMessage message={resourceError} />
-      </div>
-    );
-  else if (field.kind === 'note')
-    control = (
-      <select
-        aria-label={field.label}
-        value={String(value ?? '')}
-        onChange={(e) => setValue(e.target.value)}
-      >
-        <option value="">Choose a note…</option>
-        {notes.map((n) => (
-          <option key={n.id} value={n.id}>
-            {n.title}
-          </option>
-        ))}
-      </select>
-    );
-  else if (field.kind === 'select')
-    control = (
-      <select
-        aria-label={field.label}
-        value={String(value ?? field.default ?? '')}
-        onChange={(e) => setValue(e.target.value)}
-      >
-        {field.options?.map((option) => (
-          <option key={option}>{option}</option>
-        ))}
-      </select>
-    );
-  else if (field.kind === 'boolean')
-    control = (
-      <label className="checkbox-label">
-        <input
-          type="checkbox"
-          checked={value === true}
-          onChange={(e) => setValue(e.target.checked)}
-        />
-        {field.key === 'includeAutomated'
-          ? 'Include notes created or edited by workflows'
-          : 'Allow this workflow to access trusted local destinations'}
-      </label>
-    );
-  else if (
-    field.key === 'body' &&
-    node.type === 'logic.foreach' &&
-    value &&
-    typeof value === 'object'
-  )
-    control = (
-      <ListBodyEditor
-        body={value as unknown as WorkflowDefinition}
-        catalog={catalog}
-        connections={connections}
-        notes={notes}
-        onChange={(next) => setValue(next as unknown as Json)}
-      />
-    );
-  else if (field.kind === 'json')
-    control = (
-      <>
-        <textarea
-          className="code-input"
-          rows={field.key === 'body' ? 10 : 4}
-          value={jsonText}
-          onChange={(e) => {
-            setJsonText(e.target.value);
-            try {
-              const next = JSON.parse(e.target.value);
-              setInvalid('');
-              setValue(next);
-            } catch {
-              setInvalid('Enter valid JSON to save this field.');
-            }
-          }}
-        />
-        <ErrorMessage message={invalid} />
-      </>
-    );
-  else if (field.kind === 'textarea')
-    control = (
-      <textarea
-        rows={4}
-        aria-label={field.label}
-        value={String(value ?? '')}
-        onChange={(e) => setValue(e.target.value)}
-      />
-    );
-  else
-    control = (
-      <input
-        aria-label={field.label}
-        type={field.kind === 'number' ? 'number' : 'text'}
-        value={String(value ?? '')}
-        placeholder={
-          field.key === 'cron'
-            ? '0 20 * * *'
-            : field.key === 'spreadsheetId'
-              ? 'Paste your spreadsheet URL'
-              : ''
-        }
-        onChange={(e) =>
-          setValue(field.kind === 'number' ? Number(e.target.value) : e.target.value)
-        }
-      />
-    );
-  return (
-    <div className="field-wrap">
-      <label>
-        <span className="field-label">
-          {field.label}
-          {field.required && <span className="required">*</span>}
-          {field.target === 'inputs' && (
-            <button
-              type="button"
-              className={`mapping-toggle ${mapping ? 'active' : ''}`}
-              onClick={() => setMapping(!mapping)}
-            >
-              <Icon name="Link2" size={12} />
-              {mapping ? 'Use a value' : 'Use earlier data'}
-            </button>
           )}
-        </span>
-        {control}
-      </label>
-      {field.help && <small>{field.help}</small>}
-      {field.kind === 'connection' && (
-        <small>Connect an account from the Connections screen first.</small>
+          <button
+            className="button secondary"
+            disabled={busy || readOnly}
+            onClick={() => void check().catch((e) => setError(e.message))}
+          >
+            Check setup
+          </button>
+          <button
+            className="button secondary"
+            disabled={busy || readOnly}
+            onClick={() => void execute(true)}
+          >
+            Test
+          </button>
+          <button
+            className="button primary"
+            disabled={busy || readOnly}
+            onClick={() => setConfirm('run')}
+          >
+            Run now
+          </button>
+        </div>
+      </header>
+      <ErrorMessage message={error} />
+      {workflow.enabled && (
+        <section className="simple-stack">
+          <strong>Automatic trigger: {workflow.triggerStatus || 'Starting'}</strong>
+          {!!workflow.pendingEvents && (
+            <p>{workflow.pendingEvents} matching email(s) waiting for execution slots.</p>
+          )}
+          {workflow.sourceStatus?.map((s) => (
+            <div key={s.connectionId}>
+              <span>
+                {connections.find((c) => c.id === s.connectionId)?.name || s.connectionId} ·{' '}
+                {s.error
+                  ? 'Needs attention'
+                  : s.initialized
+                    ? 'Watching for new events'
+                    : 'Starting'}
+              </span>
+              {s.lastCheckedAt && (
+                <small> · Last checked {new Date(s.lastCheckedAt).toLocaleTimeString()}</small>
+              )}
+              <ErrorMessage message={s.error || ''} />
+              {s.error?.includes('checkpoint expired') && !readOnly && (
+                <button
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        'Reset this Gmail inbox? Pending emails will be skipped. Only emails arriving after the new baseline will start this workflow.',
+                      )
+                    )
+                      void post(`workflows/${id}/inboxes/${s.connectionId}/reset`, {
+                        skipPending: true,
+                      })
+                        .then(() =>
+                          setNotice('Inbox reset. Establishing a new baseline for future emails.'),
+                        )
+                        .catch((e) => setError(e.message));
+                  }}
+                >
+                  Reset this Gmail inbox
+                </button>
+              )}
+            </div>
+          ))}
+        </section>
       )}
-      {field.key === 'cron' && (
-        <div className="schedule-presets">
-          {[
-            ['Every day at 8 PM', '0 20 * * *'],
-            ['Every hour', '0 * * * *'],
-            ['Weekdays at 9 AM', '0 9 * * 1-5'],
-          ].map(([label, cron]) => (
-            <button key={cron} onClick={() => setValue(cron!)}>
-              {label}
+      {notice && (
+        <div className="success-message" role="status">
+          {notice}
+        </div>
+      )}
+      {issues.length > 0 && (
+        <div className="error-message" role="alert">
+          <strong>Fix these before continuing</strong>
+          {issues.map((issue, i) => (
+            <button
+              key={i}
+              className="text-button"
+              onClick={() => {
+                if (issue.nodeId) setSelected(issue.nodeId);
+                setPicker(false);
+                setTab('setup');
+              }}
+            >
+              {graph.nodes.find((n) => n.id === issue.nodeId)?.label || 'Workflow'}: {issue.message}
             </button>
           ))}
         </div>
       )}
-      {field.key === 'chatId' && node.config.connectionId && (
-        <>
-          <button
-            className="text-button"
-            onClick={() =>
-              void api<any[]>(`connections/${node.config.connectionId}/resources?kind=chats`)
-                .then(setResources)
-                .catch((e) => setResourceError(e.message))
-            }
-          >
-            Find my Telegram chats
-          </button>
-          {resources.map((r) => (
-            <button className="data-chip" key={r.id} onClick={() => setValue(r.id)}>
-              {r.name}
-            </button>
-          ))}
-          <small>Send a message to your bot first so your chat can be discovered.</small>
-          <ErrorMessage message={resourceError} />
-        </>
-      )}
-      {field.key === 'range' && node.config.connectionId && node.config.spreadsheetId && (
-        <>
-          <button
-            className="text-button"
-            onClick={() =>
-              void api<any[]>(
-                `connections/${node.config.connectionId}/resources?kind=tabs&value=${encodeURIComponent(String(node.config.spreadsheetId))}`,
-              )
-                .then(setResources)
-                .catch((e) => setResourceError(e.message))
-            }
-          >
-            Find spreadsheet tabs
-          </button>
-          {resources.map((r) => (
-            <button
-              key={r.id}
-              className="data-chip"
-              onClick={() => setValue(`'${r.name.replaceAll("'", "''")}'!A:Z`)}
-            >
-              {r.name}
-            </button>
-          ))}
-          <ErrorMessage message={resourceError} />
-        </>
-      )}
-    </div>
-  );
-}
-
-function RunInput({
-  graph,
-  value,
-  onChange,
-}: {
-  graph: WorkflowDefinition;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const [advanced, setAdvanced] = useState(false);
-  let input: Record<string, any> = {};
-  try {
-    input = JSON.parse(value);
-  } catch {}
-  const keys = [
-    ...new Set(
-      graph.nodes.flatMap((n) =>
-        Object.values(n.inputs)
-          .filter((b) => b.kind === 'reference' && b.nodeId === '$input')
-          .map((b) => (b.kind === 'reference' ? b.path.split('.')[0]! : 'text')),
-      ),
-    ),
-  ];
-  if (!keys.length) keys.push('text');
-  return (
-    <div className="run-input-fields">
-      {keys.map((key) => (
-        <label key={key}>
-          {key === 'text'
-            ? 'Text to process'
-            : key === 'items'
-              ? 'Items to process (one per line)'
-              : key === 'body'
-                ? 'Example submission'
-                : key[0]!.toUpperCase() + key.slice(1)}
-          {key === 'body' && typeof input[key] === 'object' && input[key] ? (
-            <div className="submission-fields">
-              {Object.entries(input[key]).map(([field, text]) => (
-                <label key={field}>
-                  {field}
-                  <input
-                    value={String(text)}
-                    onChange={(e) =>
-                      onChange(
-                        pretty({ ...input, [key]: { ...input[key], [field]: e.target.value } }),
-                      )
-                    }
-                  />
-                </label>
-              ))}
+      <div className="simple-editor-grid">
+        <aside className="simple-steps">
+          <small>WHEN THIS HAPPENS</small>
+          {graph.nodes.map((n, i) => (
+            <div key={n.id}>
+              {i === 1 && <small>DO THIS</small>}
+              <button
+                className={`simple-step ${selected === n.id && !picker ? 'selected' : ''}`}
+                onClick={() => {
+                  setSelected(n.id);
+                  setPicker(false);
+                  setTab('setup');
+                }}
+              >
+                <span>{i + 1}</span>
+                <StepIcon type={n.type} />
+                <span>
+                  <strong>{n.label}</strong>
+                  <small>{catalog.find((d) => d.type === n.type)?.app}</small>
+                </span>
+              </button>
             </div>
-          ) : (
-            <textarea
-              aria-label={key === 'text' ? 'Text to process' : key}
-              rows={key === 'text' ? 7 : 3}
-              value={Array.isArray(input[key]) ? input[key].join('\n') : String(input[key] ?? '')}
-              onChange={(e) =>
-                onChange(
-                  pretty({
-                    ...input,
-                    [key]:
-                      key === 'items' ? e.target.value.split('\n').filter(Boolean) : e.target.value,
-                  }),
-                )
-              }
-            />
-          )}
-        </label>
-      ))}
-      <button className="text-button" onClick={() => setAdvanced(!advanced)}>
-        Advanced input
-        <Icon name="ChevronDown" size={12} />
-      </button>
-      {advanced && (
-        <label>
-          Structured input
-          <textarea
-            className="code-input"
-            rows={7}
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-          />
-        </label>
-      )}
-    </div>
-  );
-}
-
-function ListBodyEditor({
-  body,
-  catalog,
-  connections,
-  notes,
-  onChange,
-}: {
-  body: WorkflowDefinition;
-  catalog: NodeDefinition[];
-  connections: Connection[];
-  notes: Note[];
-  onChange: (next: WorkflowDefinition) => void;
-}) {
-  const [selected, setSelected] = useState(
-    body.nodes.find((n) => !n.type.startsWith('trigger.'))?.id ?? '',
-  );
-  const current = body.nodes.find((n) => n.id === selected);
-  const definition = catalog.find((n) => n.type === current?.type);
-  return (
-    <div className="list-body-editor">
-      <p>
-        These steps run once for each item. Use <strong>Workflow input → item</strong> to access the
-        current item.
-      </p>
-      <div className="list-body-tabs">
-        {body.nodes
-          .filter((n) => !n.type.startsWith('trigger.'))
-          .map((n, i) => (
-            <button
-              key={n.id}
-              className={selected === n.id ? 'active' : ''}
-              onClick={() => setSelected(n.id)}
-            >
-              {i + 1}. {n.label}
-            </button>
           ))}
-      </div>
-      {current && definition && (
-        <div className="list-body-fields">
-          {definition.fields
-            .filter((f) => f.key !== 'body')
-            .map((field) => (
-              <NodeField
-                key={`${current.id}-${field.key}`}
-                field={field}
-                node={current}
-                definition={definition}
-                graph={body}
-                catalog={catalog}
-                connections={connections}
-                notes={notes}
-                update={(next) =>
-                  onChange({ ...body, nodes: body.nodes.map((n) => (n.id === next.id ? next : n)) })
-                }
-              />
-            ))}
           <button
-            className="text-button danger"
+            className="button secondary"
+            disabled={readOnly}
             onClick={() => {
-              onChange({
-                ...body,
-                nodes: body.nodes.filter((n) => n.id !== current.id),
-                edges: body.edges.filter((e) => e.source !== current.id && e.target !== current.id),
-              });
-              setSelected('');
+              setReplacingTrigger(false);
+              setPicker(true);
             }}
           >
-            Remove item step
+            {graph.nodes.length ? '+ Add action' : 'Choose a trigger'}
           </button>
-        </div>
+          <button
+            className="text-button"
+            onClick={() =>
+              void save()
+                .then(() => api(`workflows/${id}/export`))
+                .then((data) => download(workflow.name + '.json', data))
+                .catch((e) => setError(e.message))
+            }
+          >
+            Export workflow
+          </button>
+        </aside>
+        <section className="simple-setup">
+          {picker && !readOnly ? (
+            <OperationPicker
+              key={replacingTrigger || !graph.nodes.length ? 'triggers' : 'actions'}
+              kind={replacingTrigger || !graph.nodes.length ? 'trigger' : 'action'}
+              onChoose={add}
+            />
+          ) : node && definition ? (
+            <div className="simple-stack">
+              <div className="section-heading">
+                <div className="button-group">
+                  <StepIcon type={node.type} />
+                  <h2>{node.label}</h2>
+                </div>
+                {!readOnly && node.type.startsWith('trigger.') && (
+                  <button
+                    className="text-button"
+                    onClick={() => {
+                      setReplacingTrigger(true);
+                      setPicker(true);
+                    }}
+                  >
+                    Change trigger
+                  </button>
+                )}
+                {!readOnly && !node.type.startsWith('trigger.') && (
+                  <div className="button-group">
+                    <button
+                      className="text-button"
+                      disabled={branching}
+                      onClick={() => moveStep(-1)}
+                    >
+                      Move earlier
+                    </button>
+                    <button
+                      className="text-button"
+                      disabled={branching}
+                      onClick={() => moveStep(1)}
+                    >
+                      Move later
+                    </button>
+                    <button className="text-button danger" onClick={remove}>
+                      Remove step
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="category-tabs">
+                <button className={tab === 'setup' ? 'active' : ''} onClick={() => setTab('setup')}>
+                  Setup
+                </button>
+                <button className={tab === 'data' ? 'active' : ''} onClick={() => setTab('data')}>
+                  Input & output
+                </button>
+              </div>
+              {tab === 'data' ? (
+                <>
+                  <p>Trigger samples and step results show the values available to later steps.</p>
+                  {node.type === 'trigger.gmail' && (
+                    <button
+                      className="button secondary"
+                      disabled={busy || readOnly}
+                      onClick={() => void sample()}
+                    >
+                      Get sample email
+                    </button>
+                  )}
+                  {runId && !node.type.startsWith('trigger.') ? (
+                    <StepRunData runId={runId} nodeId={node.id} />
+                  ) : (
+                    <DataValues
+                      value={
+                        node.type.startsWith('trigger.')
+                          ? input
+                          : runId
+                            ? { notice: 'Inspect this step in Run results below.' }
+                            : { notice: 'Test this workflow to see output.' }
+                      }
+                    />
+                  )}
+                </>
+              ) : (
+                <fieldset disabled={readOnly || busy} className="simple-stack">
+                  {node.type === 'trigger.gmail' ? (
+                    <EmailSetup
+                      node={node}
+                      connections={connections}
+                      onChange={update}
+                      onConnect={() => setConnectApp('gmail')}
+                    />
+                  ) : node.type === 'trigger.manual' ? (
+                    <p>Click Run now to start this workflow. Add actions below.</p>
+                  ) : null}
+                  {node.type === 'gmail.search' && <GmailSearchSetup node={node} onChange={update} />}
+                  {node.type === 'outlook.search' && <OutlookSearchSetup node={node} onChange={update} />}
+                  {node.type === 'trigger.schedule' && (
+                    <>
+                      <ScheduleSetup
+                        cron={String(node.config.cron || '0 9 * * *')}
+                        onChange={(cron) =>
+                          update({
+                            ...node,
+                            config: { ...node.config, cron, timezone: graph.settings.timezone },
+                          })
+                        }
+                      />
+                      <TimezoneField
+                        value={graph.settings.timezone}
+                        onChange={(timezone) =>
+                          change({
+                            ...graph,
+                            settings: { ...graph.settings, timezone },
+                            nodes: graph.nodes.map((n) =>
+                              n.type === 'trigger.schedule'
+                                ? { ...n, config: { ...n.config, timezone } }
+                                : n,
+                            ),
+                          })
+                        }
+                      />
+                    </>
+                  )}
+                  {node.type.startsWith('ai.') && (
+                    <>
+                      <p>
+                        AI: {graph.settings.ai?.provider || 'Not selected'} ·{' '}
+                        {graph.settings.ai?.model || 'Choose a model'}
+                      </p>
+                      <details open={!graph.settings.ai?.model}>
+                        <summary>Change AI connection or model</summary>
+                        <AIControls
+                          value={graph.settings.ai}
+                          onChange={(ai) =>
+                            change({ ...graph, settings: { ...graph.settings, ai } })
+                          }
+                        />
+                      </details>
+                    </>
+                  )}
+                  {node.type !== 'trigger.gmail' && node.type !== 'gmail.search' && node.type !== 'outlook.search' &&
+                    definition.fields
+                      .filter(
+                        (f) =>
+                          !f.advanced &&
+                          f.kind !== 'connections' &&
+                          !(node.type === 'trigger.schedule' && f.key === 'timezone'),
+                      )
+                      .map((field) => (
+                        <FieldControl
+                          key={node.id + field.key}
+                          field={field}
+                          node={node}
+                          graph={graph}
+                          catalog={catalog}
+                          connections={connections}
+                          onChange={update}
+                          onConnect={setConnectApp}
+                        />
+                      ))}
+                  {node.type === 'trigger.gmail' && (
+                    <button className="button secondary" onClick={() => void sample()}>
+                      Get sample email
+                    </button>
+                  )}
+                  {samples.length > 0 && (
+                    <>
+                      <label>
+                        Sample email
+                        <select
+                          value={String(input.id || '')}
+                          onChange={(e) =>
+                            setInput(samples.find((s) => s.id === e.target.value) || samples[0]!)
+                          }
+                        >
+                          {samples.map((s) => (
+                            <option key={String(s.id)} value={String(s.id)}>
+                              {String(s.account)} · {String(s.subject)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <DataValues value={input} />
+                    </>
+                  )}
+                  {(optionalFields.length > 0 || node.type === 'trigger.schedule') && <details>
+                    <summary>Optional settings</summary>
+                    {optionalFields
+                      .map((field) => (
+                        <FieldControl
+                          key={node.id + field.key}
+                          field={field}
+                          node={node}
+                          graph={graph}
+                          catalog={catalog}
+                          connections={connections}
+                          onChange={update}
+                          onConnect={setConnectApp}
+                        />
+                      ))}
+                    {node.type === 'trigger.schedule' && (
+                      <label>
+                        Custom schedule (cron)
+                        <input
+                          value={String(node.config.cron || '')}
+                          onChange={(e) =>
+                            update({ ...node, config: { ...node.config, cron: e.target.value } })
+                          }
+                        />
+                      </label>
+                    )}
+                  </details>}
+                  <button
+                    className="button primary"
+                    onClick={() => {
+                      setSelected('');
+                      setPicker(false);
+                    }}
+                  >
+                    Continue
+                  </button>
+                </fieldset>
+              )}
+            </div>
+          ) : (
+            <div className="simple-stack">
+              <h2>Review your workflow</h2>
+              {trigger?.type === 'trigger.schedule' && workflow.nextRun && (
+                <p>
+                  Next scheduled time: {scheduledTime(workflow.nextRun, graph.settings.timezone)} ·{' '}
+                  {graph.settings.timezone}
+                </p>
+              )}
+              {graph.nodes.map((n, i) => (
+                <div key={n.id}>
+                  <strong>
+                    {i + 1}. {n.label}
+                  </strong>
+                  <p>
+                    {n.type === 'trigger.gmail'
+                      ? connections
+                          .filter(
+                            (c) =>
+                              Array.isArray(n.config.connectionIds) &&
+                              n.config.connectionIds.includes(c.id),
+                          )
+                          .map((c) => c.name)
+                          .join(', ')
+                      : n.config.connectionId
+                        ? connections.find((c) => c.id === n.config.connectionId)?.name ||
+                          'Connection unavailable'
+                        : n.type.startsWith('ai.')
+                          ? graph.settings.ai?.model
+                          : n.type === 'trigger.manual'
+                            ? 'When you click Run now'
+                            : ''}
+                  </p>
+                </div>
+              ))}
+              <p>
+                Test uses real reads and AI calls but simulates sends and writes. Run now performs
+                real actions.
+              </p>
+              <label>
+                Text for a manual test
+                <textarea
+                  value={String(input.text || '')}
+                  onChange={(e) => setInput({ ...input, text: e.target.value })}
+                />
+              </label>
+              {trigger?.type === 'trigger.gmail' && !input.id && (
+                <p className="muted">Run now will automatically load the newest matching sample email.</p>
+              )}
+              {trigger && !readOnly && workflow.enabled && (
+                <button className="button primary" disabled={busy} onClick={() => setConfirm('enable')}>
+                  Apply changes
+                </button>
+              )}
+              <details>
+                <summary>Workflow timezone and AI defaults</summary>
+                <TimezoneField
+                  disabled={readOnly}
+                  value={graph.settings.timezone}
+                  onChange={(timezone) =>
+                    change({ ...graph, settings: { ...graph.settings, timezone } })
+                  }
+                />
+                <AIControls
+                  readOnly={readOnly}
+                  value={graph.settings.ai}
+                  onChange={(ai) => change({ ...graph, settings: { ...graph.settings, ai } })}
+                />
+              </details>
+            </div>
+          )}
+        </section>
+      </div>
+      {runId && (
+        <InlineRun
+          id={runId}
+          onStep={(id) => {
+            setSelected(id);
+            setPicker(false);
+            setTab('data');
+          }}
+        />
       )}
-      <select
-        aria-label="Add a step for each item"
-        value=""
-        onChange={(e) => {
-          if (!e.target.value) return;
-          const meta = catalog.find((n) => n.type === e.target.value)!;
-          const id = `item_${crypto.randomUUID().slice(0, 8)}`;
-          const previous = body.nodes.at(-1)!;
-          const next: WorkflowNode = {
-            id,
-            type: meta.type,
-            version: 1,
-            label: meta.label,
-            config: Object.fromEntries(
-              meta.fields
-                .filter((f) => f.target === 'config' && f.default !== undefined)
-                .map((f) => [f.key, structuredClone(f.default!)]),
-            ),
-            inputs: {},
-          };
-          onChange({
-            ...body,
-            nodes: [...body.nodes, next],
-            edges: [
-              ...body.edges,
-              {
-                id: crypto.randomUUID(),
-                source: previous.id,
-                target: id,
-                sourcePort: previous.type === 'logic.condition' ? 'true' : 'out',
-                targetPort: 'in',
-              },
-            ],
-          });
-          setSelected(id);
-        }}
-      >
-        <option value="">+ Add an item step…</option>
-        {catalog
-          .filter((d) => d.category !== 'trigger' && d.type !== 'logic.foreach')
-          .map((d) => (
-            <option key={d.type} value={d.type}>
-              {d.label}
-            </option>
-          ))}
-      </select>
+      {connectApp && (
+        <ConnectDialog
+          app={connectApp}
+          onClose={() => setConnectApp('')}
+          onSaved={() => void api<Connection[]>('connections').then(setConnections)}
+        />
+      )}{' '}
+      {confirm && (
+        <Modal
+          title={confirm === 'enable' ? 'Activate automatic workflow?' : 'Run real actions now?'}
+          subtitle={
+            confirm === 'enable'
+              ? 'Future matching events will run this workflow automatically.'
+              : 'This may send email or messages using your selected service connections.'
+          }
+          onClose={() => setConfirm(undefined)}
+        >
+          <div className="simple-stack">
+            <p>
+              {confirm === 'enable'
+                ? 'Keep this computer awake and the automation services running. New events only; historical emails are not replayed.'
+                : 'Check the recipients and destinations in each step before continuing.'}
+            </p>
+            <button
+              className="button primary"
+              disabled={busy}
+              onClick={() => (confirm === 'enable' ? void enable() : void execute(false))}
+            >
+              {busy ? 'Working…' : confirm === 'enable' ? 'Turn on / Apply changes' : 'Run now'}
+            </button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+# Keep the project name stable so existing installation volumes are preserved.
 name: neural-forge-local
 services:
   postgres:
@@ -32,8 +33,7 @@ services:
     restart: unless-stopped
   migrate:
     profiles: ['app']
-    image: neural-forge-backend:${FORGE_VERSION:-0.1.0}
-    network_mode: host
+    image: neural-forge-backend:${FORGE_VERSION:-0.2.0}
     env_file: .env
     working_dir: /app/apps/backend
     command:
@@ -43,23 +43,26 @@ services:
         'node node_modules/prisma/build/index.js migrate deploy && node dist/migrate-storage.js',
       ]
     environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       LOCAL_FOLDER: /workspace/legacy
       WORKSPACE_STORAGE_ROOT: /workspace/workspaces
     volumes:
-      [
-        '${LOCAL_FOLDER:-./.local/files}:/workspace/legacy:ro',
-        '${WORKSPACE_STORAGE_ROOT:-./.local/workspaces}:/workspace/workspaces',
-      ]
+      - '${LOCAL_FOLDER:-./.local/files}:/workspace/legacy:ro'
+      - '${WORKSPACE_STORAGE_ROOT:-./.local/workspaces}:/workspace/workspaces'
     depends_on:
       postgres: { condition: service_healthy }
   api:
     profiles: ['app']
-    image: neural-forge-backend:${FORGE_VERSION:-0.1.0}
+    image: neural-forge-backend:${FORGE_VERSION:-0.2.0}
     build: { context: ., dockerfile: infra/Containerfile, target: backend }
-    network_mode: host
     env_file: .env
     environment:
+      FORGE_CONTAINER: '1'
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/${REDIS_DATABASE:-0}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       WORKSPACE_STORAGE_ROOT: /workspace/workspaces
+    ports: ['127.0.0.1:4301:4301']
     volumes: ['${WORKSPACE_STORAGE_ROOT:-./.local/workspaces}:/workspace/workspaces']
     command: ['node', 'apps/backend/dist/main.js']
     depends_on:
@@ -78,10 +81,13 @@ services:
       retries: 20
   worker:
     profiles: ['app']
-    image: neural-forge-backend:${FORGE_VERSION:-0.1.0}
-    network_mode: host
+    image: neural-forge-backend:${FORGE_VERSION:-0.2.0}
     env_file: .env
     environment:
+      FORGE_CONTAINER: '1'
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/${REDIS_DATABASE:-0}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       WORKSPACE_STORAGE_ROOT: /workspace/workspaces
     volumes: ['${WORKSPACE_STORAGE_ROOT:-./.local/workspaces}:/workspace/workspaces']
     command: ['node', 'apps/backend/dist/worker.js']
@@ -91,14 +97,16 @@ services:
     restart: unless-stopped
   web:
     profiles: ['app']
-    image: neural-forge-web:${FORGE_VERSION:-0.1.0}
+    image: neural-forge-web:${FORGE_VERSION:-0.2.0}
     build: { context: ., dockerfile: infra/Containerfile, target: web }
-    network_mode: host
     environment:
-      HOSTNAME: 127.0.0.1
+      HOSTNAME: 0.0.0.0
       PORT: 4300
+      API_URL: http://api:4301
+    ports: ['127.0.0.1:4300:4300']
     depends_on:
       api: { condition: service_healthy }
+    restart: unless-stopped
     healthcheck:
       test:
         [
@@ -109,7 +117,6 @@ services:
         ]
       interval: 3s
       retries: 20
-    restart: unless-stopped
 volumes:
   postgres:
   redis:

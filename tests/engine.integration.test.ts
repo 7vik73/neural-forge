@@ -84,14 +84,14 @@ async function drain(runId: string, iterations = 100) {
 beforeAll(async () => {
   storageRoot = await mkdtemp(join(tmpdir(), 'forge-engine-files-'));
   process.env.WORKSPACE_STORAGE_ROOT = storageRoot;
-  const { Database } = await import('../apps/backend/dist/database.js');
-  const { Connections } = await import('../apps/backend/dist/connections.js');
-  const { LocalAI } = await import('../apps/backend/dist/ai.js');
-  const { Operations } = await import('../apps/backend/dist/operations.js');
-  const { ExecutionEngine } = await import('../apps/backend/dist/engine.js');
+  const { Database } = await import('../apps/backend/dist/infrastructure/database.js');
+  const { Connections } = await import('../apps/backend/dist/connections/connections.js');
+  const { WorkflowAI } = await import('../apps/backend/dist/ai/ai.js');
+  const { Operations } = await import('../apps/backend/dist/workflows/operations.js');
+  const { ExecutionEngine } = await import('../apps/backend/dist/workflows/engine.js');
   db = new Database();
   await db.$connect();
-  const { passwordHash } = await import('../apps/backend/dist/security.js');
+  const { passwordHash } = await import('../apps/backend/dist/infrastructure/security.js');
   const user = await db.user.create({
     data: {
       username: `engine_${randomUUID().slice(0, 8)}`,
@@ -104,14 +104,14 @@ beforeAll(async () => {
     data: {
       ownerId: user.id,
       name: 'Engine fixtures',
-      settings: { timezone: 'UTC', model: 'qwen3:4b', retentionDays: 30, retainAIDetails: false },
+      settings: { timezone: 'UTC', retentionDays: 30, retainAIDetails: false },
     },
   });
   const { config } = await import('../apps/backend/dist/config.js');
   const { mkdir } = await import('node:fs/promises');
   await mkdir(join(config.workspaceStorage, workspace.storageKey, 'files'), { recursive: true });
   ConnectionsClass = Connections;
-  ai = new LocalAI(db);
+  ai = new WorkflowAI(db);
   operations = new Operations(db, new Connections(db), {
     process: async () => ({
       text: 'A deterministic local test summary.',
@@ -132,16 +132,16 @@ afterAll(async () => {
 });
 
 describe('durable PostgreSQL execution', () => {
-  it('runs a complete workflow and duplicate delivery does not create another note', async () => {
+  it('runs a complete workflow and duplicate delivery does not write the file again', async () => {
     const workflow = await create(
       chain([
         step('trigger.manual', 'start'),
         step('ai.summarize', 'summary', {}, { text: ref('$input', 'text') }),
         step(
-          'notes.create',
+          'files.create',
           'save',
           {},
-          { title: constant('Integration summary'), text: ref('summary', 'text') },
+          { path: constant('integration-summary.txt'), text: ref('summary', 'text') },
         ),
       ]),
     );
@@ -151,7 +151,9 @@ describe('durable PostgreSQL execution', () => {
       where: { runId_scope_nodeId: { runId: run.id, scope: 'root', nodeId: 'save' } },
     });
     await Promise.all([engine.execute(task.id), engine.execute(task.id)]);
-    expect(await db.note.count({ where: { effectKey: task.id } })).toBe(1);
+    expect((await operations.files.read('integration-summary.txt')).text).toBe(
+      'A deterministic local test summary.',
+    );
   });
   it('executes independent branches and joins their outputs', async () => {
     const g = chain([
@@ -183,7 +185,7 @@ describe('durable PostgreSQL execution', () => {
     const r = await engine.createRun(w.id, {});
     expect((await drain(r.id)).status).toBe('waiting');
     const task = await db.nodeExecution.findFirst({ where: { runId: r.id, nodeId: 'approve' } });
-    const { ExecutionEngine } = await import('../apps/backend/dist/engine.js');
+    const { ExecutionEngine } = await import('../apps/backend/dist/workflows/engine.js');
     const restarted = new ExecutionEngine(db, operations);
     await restarted.approve(r.id, task.id, true);
     expect((await drain(r.id)).status).toBe('succeeded');
@@ -194,10 +196,10 @@ describe('durable PostgreSQL execution', () => {
         step('trigger.manual', 'start'),
         step('logic.delay', 'wait', { seconds: 100 }),
         step(
-          'notes.create',
+          'files.create',
           'save',
           {},
-          { title: constant('Never created'), text: constant('Cancelled') },
+          { path: constant('never-created.txt'), text: constant('Cancelled') },
         ),
       ]),
     );
@@ -277,7 +279,7 @@ describe('durable PostgreSQL execution', () => {
       where: { payload: { path: ['runId'], equals: r.id } },
       data: { sentAt: new Date() },
     });
-    const { ExecutionEngine } = await import('../apps/backend/dist/engine.js');
+    const { ExecutionEngine } = await import('../apps/backend/dist/workflows/engine.js');
     const restarted = new ExecutionEngine(db, operations);
     await restarted.recover();
     expect(
@@ -313,15 +315,15 @@ describe('durable PostgreSQL execution', () => {
     ).toBeNull();
     expect(await db.run.count({ where: { workflowId: w.id } })).toBe(0);
   });
-  it('simulates a write in Preview without creating a local note', async () => {
+  it('simulates a write in Preview without creating a local file', async () => {
     const w = await create(
       chain([
         step('trigger.manual', 'start'),
         step(
-          'notes.create',
+          'files.create',
           'save',
           {},
-          { title: constant('Preview only'), text: constant('No writes') },
+          { path: constant('preview-only.txt'), text: constant('No writes') },
         ),
       ]),
     );
@@ -329,31 +331,13 @@ describe('durable PostgreSQL execution', () => {
     expect((await drain(r.id)).status).toBe('succeeded');
     const task = await db.nodeExecution.findFirst({ where: { runId: r.id, nodeId: 'save' } });
     expect(task.output.simulated).toBe(true);
-    expect(await db.note.count({ where: { effectKey: task.id } })).toBe(0);
+    await expect(operations.files.read('preview-only.txt')).rejects.toThrow();
   });
 });
 
-it.skipIf(process.env.RUN_OLLAMA_TESTS !== '1')(
-  'uses real native Ollama for summarization and workflow generation',
-  async () => {
-    const summary = await ai.process(
-      'summarize',
-      'The meeting is Monday. Priya will prepare the budget.',
-      {},
-    );
-    expect(summary.text.toLowerCase()).toContain('monday');
-    const generated = await ai.generate(
-      'Summarize the input text with local AI and save it as a new note titled My summary.',
-    );
-    expect(generated.definition).not.toBeNull();
-    expect(generated.definition.nodes.some((n: any) => n.type === 'notes.create')).toBe(true);
-  },
-  600_000,
-);
-
 it('polls a shared Telegram inbox once and fans new messages out atomically', async () => {
-  const { Polling } = await import('../apps/backend/dist/polling.js');
-  const { encrypt } = await import('../apps/backend/dist/security.js');
+  const { Polling } = await import('../apps/backend/dist/workflows/polling.js');
+  const { encrypt } = await import('../apps/backend/dist/infrastructure/security.js');
   const connectionId = `telegram-fixture-${randomUUID()}`;
   const connection = await db.connection.create({
     data: {
@@ -403,7 +387,7 @@ it('polls a shared Telegram inbox once and fans new messages out atomically', as
 });
 
 it('rejects competing Telegram connections and discards in-flight results after token replacement', async () => {
-  const { Polling } = await import('../apps/backend/dist/polling.js');
+  const { Polling } = await import('../apps/backend/dist/workflows/polling.js');
   const connections = new ConnectionsClass(db);
   const token = `fixture-${randomUUID()}`;
   const connection = await connections.save('Token replacement fixture', 'telegram', { token });
@@ -455,38 +439,11 @@ it('rejects competing Telegram connections and discards in-flight results after 
   }
 });
 
-it('prevents note workflows from triggering themselves by default', async () => {
-  const { Polling } = await import('../apps/backend/dist/polling.js');
-  const w = await create(chain([step('trigger.note', 'start')]));
-  await engine.publish(w.id, 0);
-  const polling = new Polling(db, {} as any, operations, engine);
-  const ids: string[] = [];
-  try {
-    await polling.tick();
-    const manual = await db.note.create({
-      data: { title: 'Manual change fixture', text: 'User input' },
-    });
-    ids.push(manual.id);
-    const automated = await db.note.create({
-      data: { title: 'Automated fixture', text: 'Workflow result', lastRunId: 'synthetic-origin' },
-    });
-    ids.push(automated.id);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    await polling.tick();
-    const events = await db.run.findMany({ where: { workflowId: w.id } });
-    expect(events).toHaveLength(1);
-    expect(events[0].input.id).toBe(manual.id);
-  } finally {
-    await db.workflow.update({ where: { id: w.id }, data: { enabled: false } });
-    await db.note.deleteMany({ where: { id: { in: ids } } });
-  }
-});
-
 it('round-trips an encrypted backup into a new private workspace', async () => {
-  const { WorkspaceBackups } = await import('../apps/backend/dist/backups.js');
-  const { Workspaces } = await import('../apps/backend/dist/workspaces.js');
-  const { WorkspaceFiles } = await import('../apps/backend/dist/storage.js');
-  const { encrypt, decrypt } = await import('../apps/backend/dist/security.js');
+  const { WorkspaceBackups } = await import('../apps/backend/dist/infrastructure/backups.js');
+  const { Workspaces } = await import('../apps/backend/dist/identity/workspaces.js');
+  const { WorkspaceFiles } = await import('../apps/backend/dist/infrastructure/storage.js');
+  const { encrypt, decrypt } = await import('../apps/backend/dist/infrastructure/security.js');
   const service = new Workspaces(db, engine);
   const backups = new WorkspaceBackups(db, service);
   const files = new WorkspaceFiles(db);
@@ -494,7 +451,7 @@ it('round-trips an encrypted backup into a new private workspace', async () => {
   await db.connection.create({
     data: {
       name: 'Backup fixture',
-      kind: 'http',
+      kind: 'telegram',
       secret: encrypt({ token: 'synthetic-backup-token' }),
     },
   });
@@ -537,21 +494,26 @@ it('round-trips an encrypted backup into a new private workspace', async () => {
   }
 }, 60_000);
 
-it('runs Gemini with unreachable Ollama and keeps provider selection in nested execution', async () => {
+it('keeps Gemini selection in nested execution', async () => {
   const { config } = await import('../apps/backend/dist/config.js');
-  const { encrypt } = await import('../apps/backend/dist/security.js');
-  const { Operations } = await import('../apps/backend/dist/operations.js');
-  const { ExecutionEngine } = await import('../apps/backend/dist/engine.js');
-  const oldURL = config.ollamaUrl,
-    original = engine;
-  config.ollamaUrl = 'http://127.0.0.1:1';
+  const { encrypt } = await import('../apps/backend/dist/infrastructure/security.js');
+  const { Operations } = await import('../apps/backend/dist/workflows/operations.js');
+  const { ExecutionEngine } = await import('../apps/backend/dist/workflows/engine.js');
+  const original = engine,
+    originalBudget = config.dailyAIRequests;
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
+    if (String(url).includes('/models?'))
+      return Response.json({
+        models: [
+          { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+        ],
+      });
     if (String(url).includes('generativelanguage.googleapis.com'))
       return Response.json({
         candidates: [{ content: { parts: [{ text: 'Public demo summary.' }] } }],
         usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 4 },
       });
-    throw new Error('Ollama is absent in this test.');
+    throw new Error('Unexpected provider request.');
   });
   try {
     const connection = await db.connection.create({
@@ -578,8 +540,7 @@ it('runs Gemini with unreachable Ollama and keeps provider selection in nested e
     graph.settings.ai = {
       provider: 'gemini',
       connectionId: connection.id,
-      model: 'gemini-2.5-flash',
-      dataPolicy: 'public-demo',
+      model: 'gemini-3.5-flash-lite',
     } as any;
     const ops = new Operations(db, new ConnectionsClass(db), ai);
     engine = new ExecutionEngine(db, ops);
@@ -593,12 +554,182 @@ it('runs Gemini with unreachable Ollama and keeps provider selection in nested e
     expect(
       await db.aIUsage.count({ where: { provider: 'gemini', outcome: 'succeeded' } }),
     ).toBeGreaterThanOrEqual(2);
+    config.dailyAIRequests = 2;
+    await expect(
+      ai.process('summarize', 'Public synthetic text.', {}, undefined, graph.settings.ai),
+    ).rejects.toThrow('daily AI request limit');
+    expect(
+      fetch.mock.calls.filter(([url]) => String(url).includes(':generateContent')),
+    ).toHaveLength(2);
+    config.dailyAIRequests = 100;
+    await expect(
+      ai.process('summarize', 'Public synthetic text.', {}, undefined, graph.settings.ai),
+    ).resolves.toMatchObject({ provider: 'gemini' });
     expect(
       fetch.mock.calls.every(([url]) => String(url).includes('generativelanguage.googleapis.com')),
     ).toBe(true);
   } finally {
-    config.ollamaUrl = oldURL;
+    config.dailyAIRequests = originalBudget;
     engine = original;
     fetch.mockRestore();
+  }
+});
+
+it('watches only selected Gmail inboxes and deduplicates across republishing and history deletion', async () => {
+  const { Polling } = await import('../apps/backend/dist/workflows/polling.js');
+  const { encrypt } = await import('../apps/backend/dist/infrastructure/security.js');
+  const { createRequire } = await import('node:module');
+  const { google } = createRequire(new URL('../apps/backend/package.json', import.meta.url))(
+    'googleapis',
+  );
+  const ids = [];
+  for (let i = 0; i < 3; i++)
+    ids.push(
+      (
+        await db.connection.create({
+          data: {
+            name: `Gmail fixture ${i}`,
+            kind: 'google',
+            status: 'connected',
+            secret: encrypt({ apps: 'gmail', tokens: '{}' }),
+          },
+        })
+      ).id,
+    );
+  const w = await create(
+    chain([
+      step('trigger.gmail', 'start', { connectionIds: ids.slice(0, 2), filterMode: 'all' }),
+      step('data.text', 'format', { operation: 'trim' }, { text: ref('start', 'text') }),
+    ]),
+  );
+  await engine.publish(w.id, 0);
+  let added = false,
+    secondFails = false;
+  const checked: string[] = [];
+  const mock = vi.spyOn(google, 'gmail').mockImplementation(
+    ({ auth }: any) =>
+      ({
+        users: {
+          getProfile: async () => ({
+            data: { historyId: 'baseline', emailAddress: auth.id + '@example.com' },
+          }),
+          history: {
+            list: async () => {
+              checked.push(auth.id);
+              if (secondFails && auth.id === ids[1])
+                throw new Error('Reconnect this Gmail account.');
+              return {
+                data: {
+                  historyId: 'latest',
+                  history: added
+                    ? [{ messagesAdded: [{ message: { id: 'same-provider-message-id' } }] }]
+                    : [],
+                },
+              };
+            },
+          },
+          messages: {
+            list: async () => ({
+              data: { messages: added ? [{ id: 'same-provider-message-id' }] : [] },
+            }),
+            get: async () => ({
+              data: {
+                id: 'same-provider-message-id',
+                labelIds: ['INBOX'],
+                snippet: 'A new email',
+                payload: {
+                  headers: [{ name: 'Subject', value: 'New email' }],
+                  mimeType: 'text/plain',
+                  body: { data: Buffer.from('A new email').toString('base64url') },
+                },
+              },
+            }),
+          },
+        },
+      }) as any,
+  );
+  const polling = new Polling(
+    db,
+    { google: async (id: string) => ({ id }) } as any,
+    operations,
+    engine,
+  );
+  try {
+    await polling.tick();
+    expect(await db.run.count({ where: { workflowId: w.id } })).toBe(0);
+    added = true;
+    secondFails = true;
+    await polling.tick();
+    expect(await db.run.count({ where: { workflowId: w.id } })).toBe(1);
+    const checkpoint = await db.checkpoint.findUnique({ where: { workflowId: w.id } });
+    expect(checkpoint.value.accounts[ids[1]].error).toContain('Reconnect');
+    secondFails = false;
+    await polling.tick();
+    await polling.tick();
+    expect(await db.run.count({ where: { workflowId: w.id } })).toBe(2);
+    expect(checked).not.toContain(ids[2]);
+    await engine.publish(w.id, 0);
+    await polling.tick();
+    expect(await db.run.count({ where: { workflowId: w.id } })).toBe(2);
+    await db.run.deleteMany({ where: { workflowId: w.id } });
+    await polling.tick();
+    expect(await db.run.count({ where: { workflowId: w.id } })).toBe(0);
+    expect(await db.triggerEvent.count({ where: { workflowId: w.id } })).toBe(2);
+  } finally {
+    mock.mockRestore();
+    await db.workflow.update({ where: { id: w.id }, data: { enabled: false } });
+  }
+});
+
+it('durably collects a Gmail burst and admits it as execution slots become available', async () => {
+  const { Polling } = await import('../apps/backend/dist/workflows/polling.js');
+  const { config } = await import('../apps/backend/dist/config.js');
+  const { encrypt } = await import('../apps/backend/dist/infrastructure/security.js');
+  const originalLimit = config.maxActiveRuns;
+  const connection = await db.connection.create({
+    data: {
+      name: 'Burst inbox',
+      kind: 'google',
+      status: 'connected',
+      secret: encrypt({ apps: 'gmail' }),
+    },
+  });
+  const workflow = await create(
+    chain([step('trigger.gmail', 'start', { connectionIds: [connection.id], filterMode: 'all' })]),
+  );
+  await engine.publish(workflow.id, 0);
+  const active = await db.run.count({
+    where: { status: { in: ['queued', 'running', 'waiting'] } },
+  });
+  config.maxActiveRuns = active + 2;
+  const polling = new Polling(db, {} as any, operations, engine);
+  const read = vi
+    .spyOn(polling as any, 'read')
+    .mockResolvedValue({
+      events: Array.from({ length: 5 }, (_, i) => ({
+        key: 'burst-' + i,
+        input: { id: 'burst-' + i, text: 'Synthetic email ' + i },
+      })),
+      checkpoint: { initialized: true, historyId: 'latest', account: 'burst@example.com' },
+    });
+  try {
+    await polling.tick();
+    expect(await db.triggerEvent.count({ where: { workflowId: workflow.id } })).toBe(5);
+    expect(await db.run.count({ where: { workflowId: workflow.id } })).toBe(2);
+    await polling.tick();
+    expect(await db.run.count({ where: { workflowId: workflow.id } })).toBe(2);
+    await db.run.updateMany({ where: { workflowId: workflow.id }, data: { status: 'succeeded' } });
+    await polling.tick();
+    expect(await db.run.count({ where: { workflowId: workflow.id } })).toBe(4);
+    await db.run.updateMany({ where: { workflowId: workflow.id }, data: { status: 'succeeded' } });
+    await polling.tick();
+    expect(await db.run.count({ where: { workflowId: workflow.id } })).toBe(5);
+    expect(
+      await db.triggerEvent.count({ where: { workflowId: workflow.id, admitted: false } }),
+    ).toBe(0);
+  } finally {
+    read.mockRestore();
+    config.maxActiveRuns = originalLimit;
+    await db.workflow.update({ where: { id: workflow.id }, data: { enabled: false } });
   }
 });

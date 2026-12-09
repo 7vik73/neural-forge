@@ -38,11 +38,15 @@ export const EdgeSchema = z.object({
   target: z.string(),
   targetPort: z.string().default('in'),
 });
+export const DEFAULT_AI_MODELS = {
+  gemini: 'gemini-3.5-flash-lite',
+  ollama: 'qwen3:4b',
+} as const;
+export const DEFAULT_AI_MODEL = DEFAULT_AI_MODELS.gemini;
 export const AISettingsSchema = z.object({
-  provider: z.enum(['gemini', 'ollama', 'openai']),
+  provider: z.enum(['gemini', 'ollama']),
   model: z.string().max(120).optional(),
   connectionId: z.string().max(100).optional(),
-  dataPolicy: z.enum(['private', 'public-demo']).default('private'),
 });
 export type AISettings = z.infer<typeof AISettingsSchema>;
 export const WorkflowSchema = z.object({
@@ -69,11 +73,10 @@ export type Field = {
     | 'textarea'
     | 'number'
     | 'select'
+    | 'connections'
     | 'connection'
     | 'boolean'
     | 'json'
-    | 'note'
-    | 'sheet'
     | 'resource';
   resourceKind?: string;
   resourceParent?: string;
@@ -84,6 +87,9 @@ export type Field = {
   advanced?: boolean;
 };
 export type NodeDefinition = {
+  operationKind?: 'trigger' | 'action';
+  app?: string;
+  searchTerms?: string[];
   type: string;
   version: 1;
   label: string;
@@ -91,23 +97,16 @@ export type NodeDefinition = {
   category:
     | 'trigger'
     | 'logic'
-    | 'notes'
     | 'files'
     | 'data'
-    | 'http'
     | 'telegram'
     | 'gmail'
-    | 'sheets'
-    | 'email'
     | 'ai'
     | 'drive'
     | 'calendar'
     | 'slack'
     | 'discord'
-    | 'notion'
-    | 'outlook'
-    | 'excel'
-    | 'database';
+    | 'outlook';
   fields: Field[];
   outputs: string[];
   effect: 'read' | 'write' | 'control';
@@ -117,17 +116,10 @@ export type NodeDefinition = {
 export const ConnectionKinds = [
   'telegram',
   'google',
-  'smtp',
-  'imap',
-  'http',
   'gemini',
-  'openai',
   'microsoft',
   'slack',
   'discord',
-  'notion',
-  'mysql',
-  'postgres',
 ] as const;
 export const ConnectionKindSchema = z.enum(ConnectionKinds);
 export type ConnectionKind = z.infer<typeof ConnectionKindSchema>;
@@ -150,15 +142,6 @@ export type RunStatus =
   | 'cancelled';
 export type ExecutionState = { nodeId: string; status: NodeStatus; output?: JsonObject | null };
 export type ValidationIssue = { nodeId?: string; field?: string; message: string };
-export type WorkflowTemplate = {
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  apps: string[];
-  sample: JsonObject;
-  definition: WorkflowDefinition;
-};
 export class OperationError extends Error {
   constructor(
     message: string,
@@ -184,7 +167,26 @@ export const Limits = {
   ai: 1,
   textBytes: 1_048_576,
   fileBytes: 20_971_520,
-  httpBytes: 2_097_152,
   timeoutMs: 30_000,
   aiTimeoutMs: 300_000,
 } as const;
+
+export const TimezoneSchema = z
+  .string()
+  .trim()
+  .refine((value) => {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: value });
+      return !!value;
+    } catch {
+      return false;
+    }
+  }, 'Choose a valid IANA timezone.');
+export const WorkspaceSettingsSchema = z.object({
+  timezone: TimezoneSchema,
+  retentionDays: z.number().int().min(1).max(3650).default(30),
+  retainAIDetails: z.boolean().default(false),
+  defaultConnections: z.record(z.string(), z.string().max(100)).default({}),
+  ai: AISettingsSchema.optional(),
+});
+export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;

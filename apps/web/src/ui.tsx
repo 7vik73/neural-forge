@@ -34,6 +34,7 @@ import {
   Save,
   Search,
   Send,
+  Server,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -41,13 +42,12 @@ import {
   Trash2,
   Undo2,
   Upload,
+  User,
+  Users,
   WandSparkles,
   Workflow,
   X,
   Zap,
-  User,
-  Users,
-  Server,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 export const icons = {
@@ -114,20 +114,13 @@ export function Icon({
 }
 const brandedApps = new Set([
   'gmail',
-  'sheets',
   'drive',
   'calendar',
   'telegram',
   'slack',
   'discord',
-  'notion',
   'outlook',
-  'excel',
-  'mysql',
-  'postgres',
   'gemini',
-  'ollama',
-  'openai',
   'google',
   'microsoft',
 ]);
@@ -155,17 +148,13 @@ export function StepIcon({ type, small }: { type: string; small?: boolean }) {
         ? 'Sparkles'
         : group === 'logic'
           ? 'GitBranch'
-          : group === 'notes'
-            ? 'FileText'
-            : group === 'files'
-              ? 'FolderOpen'
-              : group === 'gmail' || group === 'email'
-                ? 'Mail'
-                : group === 'telegram'
-                  ? 'Send'
-                  : group === 'sheets'
-                    ? 'LayoutGrid'
-                    : 'Braces';
+          : group === 'files'
+            ? 'FolderOpen'
+            : group === 'gmail'
+              ? 'Mail'
+              : group === 'telegram'
+                ? 'Send'
+                : 'Braces';
   return (
     <span className={`step-icon ${group} ${small ? 'small' : ''}`}>
       <Icon name={name} size={small ? 16 : 21} />

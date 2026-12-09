@@ -1,10 +1,10 @@
-import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import 'reflect-metadata';
 import { AppModule } from './app.module.js';
-import { Database } from './database.js';
-import { migrateLegacyFiles } from './storage.js';
-import { Runtime } from './runtime.js';
 import { requireConfig } from './config.js';
+import { Database } from './infrastructure/database.js';
+import { migrateLegacyFiles } from './infrastructure/storage.js';
+import { Runtime } from './workflows/runtime.js';
 requireConfig();
 const app = await NestFactory.createApplicationContext(AppModule);
 app.enableShutdownHooks();

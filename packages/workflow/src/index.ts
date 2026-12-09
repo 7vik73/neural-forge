@@ -103,7 +103,9 @@ export function validateWorkflow(
     if (!definition) {
       issues.push({
         nodeId: node.id,
-        message: 'This step type is unavailable. Choose a supported step.',
+        message: /^(notes|sheets)\.|^trigger.note$/.test(node.type)
+          ? 'My Notes and Google Sheets are retired. This operation is unavailable.'
+          : 'This step type is unavailable. Choose a supported step.',
       });
       continue;
     }
@@ -126,6 +128,7 @@ export function validateWorkflow(
       if (
         field.required &&
         (v === undefined ||
+          (Array.isArray(v) && v.length === 0) ||
           v === '' ||
           v === null ||
           (typeof v === 'object' &&
@@ -139,6 +142,15 @@ export function validateWorkflow(
           message: `Set “${field.label}” to continue.`,
         });
       if (v !== undefined && field.target === 'config') {
+        if (
+          field.kind === 'connections' &&
+          (!Array.isArray(v) || v.some((id) => typeof id !== 'string' || !id))
+        )
+          issues.push({
+            nodeId: node.id,
+            field: field.key,
+            message: 'Choose valid connected service accounts.',
+          });
         if (field.kind === 'number' && (typeof v !== 'number' || !Number.isFinite(v)))
           issues.push({
             nodeId: node.id,

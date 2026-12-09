@@ -1,3 +1,5 @@
+> Historical snapshot before the cloud-only cleanup. Current supported apps, architecture and test results are in [testing.md](testing.md), [app-integrations.md](app-integrations.md) and [ADR-005](adr/005-cloud-only-modules.md). Old Ollama/retired-connector instructions and archived business-workflow scripts do not apply to the current version.
+
 # Business workflow suite
 
 The suite in `scripts/business-workflows/` creates 34 original workflows in an existing, authorized workspace. It adapts supported examples from the reference screenshots and adds business exception alerts. It does not implement missing Shopify, WhatsApp, Shiprocket, video, social publishing, or external database services by substituting fake outputs.

@@ -1,78 +1,73 @@
 'use client';
-import { AccountView, AdminView, InstallationView, WorkspaceManager } from './accounts-view';
 import { useCallback, useEffect, useState } from 'react';
+import {
+  AccountView,
+  AuthView as Setup,
+  WorkspaceManager,
+  MembersView,
+} from './accounts-view';
 import {
   api,
   emptyGraph,
+  flushPendingSaves,
   post,
   shortDate,
-  flushPendingSaves,
   type Account,
-  type Workspace,
   type Workflow,
-  type WorkflowTemplate,
-  type Run,
-  type WorkflowDefinition,
+  type Workspace,
 } from './lib';
-import { Empty, ErrorMessage, Icon, Loading, Modal, Status, StepIcon } from './ui';
+import { Empty, ErrorMessage, Icon, Loading, Status } from './ui';
+import { ConnectionsView } from './views/connections-view';
+import { RunsView } from './views/runs-view';
+import { SettingsView } from './views/settings-view';
 import { Builder } from './workflow-builder';
-import { ConnectionsView, NotesView, RunsView, SettingsView, Setup } from './workspace-views';
-import { DescribeDialog, TemplateGallery } from './workflow-create';
-
+import { NotesView } from './views/notes-view';
+import type { WorkflowDefinition, WorkflowNode } from '@forge/contracts';
 type View =
   | 'home'
   | 'workflows'
-  | 'templates'
   | 'runs'
   | 'connections'
-  | 'notes'
   | 'settings'
+  | 'members'
+  | 'notes'
+  | 'templates'
   | 'builder'
-  | 'account'
-  | 'admin'
-  | 'installation';
+  | 'account';
 export function Studio() {
   const [auth, setAuth] = useState<'loading' | 'setup' | 'login' | 'ready'>('loading');
   const [account, setAccount] = useState<Account>();
   const [workspace, setWorkspace] = useState<Workspace>();
   const [workspaceManager, setWorkspaceManager] = useState(false);
-  const [view, setView] = useState<View>('home');
+  const [view, setView] = useState<View>('workflows');
   const [workflowId, setWorkflowId] = useState('');
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
-  const [runs, setRuns] = useState<Run[]>([]);
-  const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
-  const [health, setHealth] = useState<{ database: boolean; redis: boolean; ollama: boolean }>();
+  const [health, setHealth] = useState<{ database: boolean; redis: boolean; worker: boolean }>();
   const [error, setError] = useState('');
-  const [describe, setDescribe] = useState(false);
   const [search, setSearch] = useState('');
-  const [newDialog, setNewDialog] = useState(false);
-  const [name, setName] = useState('My workflow');
   const refresh = useCallback(async () => {
     try {
       if (!workspace) return;
-      const [w, r, t, h] = await Promise.all([
-        api<Workflow[]>('workflows'),
-        api<Run[]>('runs'),
-        api<WorkflowTemplate[]>('templates'),
-        api<any>('system/health'),
-      ]);
+      const [w, h] = await Promise.all([api<Workflow[]>('workflows'), api<any>('system/health')]);
       setWorkflows(w);
-      setRuns(r);
-      setTemplates(t);
       setHealth(h);
     } catch (e) {
       setError((e as Error).message);
     }
   }, [workspace]);
   const navigate = useCallback((next: View, id?: string) => {
-    setView(next);
-    setSearch('');
-    if (id) setWorkflowId(id);
-    window.history.pushState(
-      {},
-      '',
-      `${window.location.pathname}?view=${next}${id ? `&id=${id}` : ''}`,
-    );
+    void flushPendingSaves()
+      .then(() => {
+        setView(next);
+        setSearch('');
+        if (id) setWorkflowId(id);
+        window.history.pushState(
+          {},
+          '',
+          `${window.location.pathname}?view=${next}${id ? `&id=${id}` : ''}`,
+        );
+      })
+      .catch((e) => setError(e.message));
   }, []);
   useEffect(() => {
     void (async () => {
@@ -82,7 +77,36 @@ export function Studio() {
           window.location.replace('/signup');
           return;
         }
-        if (/#(?:invite|reset)=/.test(window.location.hash)) {
+        const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get('invite');
+        if (inviteToken) {
+          try {
+            await api<Account>('auth/me');
+            const details = await api<{ workspaceName: string; role: string }>(
+              `auth/invites/${encodeURIComponent(inviteToken)}`,
+            );
+            if (
+              !window.confirm(
+                `Join ${details.workspaceName} as ${details.role}? This will add your account to the workspace.`,
+              )
+            ) {
+              window.history.replaceState({}, '', window.location.pathname);
+              window.location.replace('/');
+              return;
+            }
+            const joined = await post<{ workspaceId: string }>('auth/invites/accept', { token: inviteToken });
+            window.location.replace(`/w/${joined.workspaceId}?view=members`);
+            return;
+          } catch (e) {
+            if ((e as Error).message !== 'Sign in to continue.') {
+              setError((e as Error).message);
+              setAuth('login');
+              return;
+            }
+            setAuth('login');
+            return;
+          }
+        }
+        if (/#reset=/.test(window.location.hash)) {
           setAuth('login');
           return;
         }
@@ -124,26 +148,34 @@ export function Studio() {
         [
           'home',
           'workflows',
-          'templates',
           'runs',
           'connections',
-          'notes',
           'settings',
+          'members',
+          'notes',
+          'templates',
           'builder',
           'account',
-          'admin',
-          'installation',
         ].includes(next)
       )
         setView(next);
-      else setView('home');
+      else setView('workflows');
       setWorkflowId(params.get('id') ?? '');
     };
+    const returnTo = sessionStorage.getItem('forge-connection-return');
+    if (
+      new URLSearchParams(window.location.search).get('connected') === '1' &&
+      returnTo &&
+      /^\/w\/[^/]+(?:\?|$)/.test(returnTo)
+    ) {
+      sessionStorage.removeItem('forge-connection-return');
+      window.location.replace(returnTo);
+      return;
+    }
     sync();
     window.addEventListener('popstate', sync);
     const ended = () => {
       setWorkflows([]);
-      setRuns([]);
       setAccount(undefined);
       setWorkspace(undefined);
       setAuth('login');
@@ -166,21 +198,33 @@ export function Studio() {
       return () => clearInterval(timer);
     }
   }, [auth, refresh]);
-  async function create(definition = emptyGraph(), title = name) {
+  async function create(definition = emptyGraph(), title = 'Untitled workflow') {
     try {
       const workflow = await post<{ id: string }>('workflows', { name: title, definition });
-      setNewDialog(false);
       await refresh();
       navigate('builder', workflow.id);
     } catch (e) {
       setError((e as Error).message);
     }
   }
-  async function instantiate(template: WorkflowTemplate) {
+  const templateNode = (type: string, id: string, label: string): WorkflowNode => ({ id, type, version: 1, label, inputs: {}, config: {} });
+  const templates: { name: string; description: string; definition: WorkflowDefinition }[] = [
+    { name: 'Summarize a new email', description: 'Start with an email trigger and an AI summary.', definition: { ...emptyGraph(), nodes: [templateNode('trigger.gmail', 'trigger', 'New email received'), templateNode('ai.summarize', 'summary', 'Summarize with AI')], edges: [{ id: 'template-1', source: 'trigger', target: 'summary', sourcePort: 'out', targetPort: 'in' }] } },
+    { name: 'Send a message when I run it', description: 'A simple manual workflow ready for a message action.', definition: { ...emptyGraph(), nodes: [templateNode('trigger.manual', 'trigger', 'Start when I click Run'), templateNode('slack.send', 'send', 'Send a Slack message')], edges: [{ id: 'template-2', source: 'trigger', target: 'send', sourcePort: 'out', targetPort: 'in' }] } },
+    { name: 'Review new calendar events', description: 'List upcoming events and summarize them with AI.', definition: { ...emptyGraph(), nodes: [templateNode('trigger.manual', 'trigger', 'Start when I click Run'), templateNode('calendar.list', 'events', 'List calendar events'), templateNode('ai.summarize', 'summary', 'Summarize with AI')], edges: [{ id: 'template-3a', source: 'trigger', target: 'events', sourcePort: 'out', targetPort: 'in' }, { id: 'template-3b', source: 'events', target: 'summary', sourcePort: 'out', targetPort: 'in' }] } },
+    { name: 'Draft a helpful message', description: 'A starter workflow for preparing repeatable text with AI.', definition: { ...emptyGraph(), nodes: [templateNode('trigger.manual', 'trigger', 'Start when I click Run'), templateNode('ai.generate', 'draft', 'Write text with AI')], edges: [{ id: 'template-4', source: 'trigger', target: 'draft', sourcePort: 'out', targetPort: 'in' }] } },
+  ];
+
+  async function trash(workflow: Workflow) {
+    if (
+      !window.confirm(
+        `Move “${workflow.name}” to Trash? Future automation stops. Restore it later from Settings.`,
+      )
+    )
+      return;
     try {
-      const workflow = await post<{ id: string }>(`templates/${template.id}/instantiate`);
+      await post(`workflows/${workflow.id}/trash`);
       await refresh();
-      navigate('builder', workflow.id);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -196,115 +240,62 @@ export function Studio() {
         }}
       />
     );
-  const navigation: {
-    id: View;
-    title: string;
-    icon: 'Home' | 'Workflow' | 'LayoutGrid' | 'Activity' | 'Link2' | 'FileText';
-  }[] = [
-    { id: 'home', title: 'Overview', icon: 'Home' },
-    { id: 'workflows', title: 'My workflows', icon: 'Workflow' },
-    { id: 'templates', title: 'Templates', icon: 'LayoutGrid' },
-    { id: 'runs', title: 'Run history', icon: 'Activity' },
-    { id: 'connections', title: 'Apps & connections', icon: 'Link2' },
-    { id: 'notes', title: 'My notes', icon: 'FileText' },
-  ];
-  const succeeded = runs.filter((r) => r.status === 'succeeded').length;
-  const active = workflows.filter((w) => w.enabled).length;
-  const needsAttention = runs.filter((r) =>
-    ['failed', 'unknown', 'waiting'].includes(r.status),
-  ).length;
+  const canEdit = workspace?.role !== 'viewer';
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
+    <div className="simple-app">
+      <header className="simple-sidebar">
         <a
-          className="brand"
+          className="simple-brand"
           href="/"
           onClick={(e) => {
             e.preventDefault();
-            navigate('home');
+            navigate('workflows');
           }}
         >
-          <span className="brand-symbol">
-            <Icon name="Workflow" size={23} />
-          </span>
-          <span>
-            neural<span className="brand-light">forge</span>
-            <small>LOCAL WORKFLOW STUDIO</small>
-          </span>
+          <Icon name="Workflow" />
+          Multi-user Workflow Automation Platform
         </a>
-        <button
-          className="workspace-label workspace-switcher"
-          aria-label="Switch workspace"
-          onClick={() => setWorkspaceManager(true)}
-        >
-          <span className="workspace-avatar">
-            {workspace?.name.slice(0, 1).toUpperCase() ?? '+'}
-          </span>
-          <span>
-            {workspace?.name ?? 'Choose a workspace'}
-            <small>Private to your account</small>
-          </span>
-          <Icon name="ChevronDown" size={14} />
-        </button>
-        <div className="nav-label">WORKSPACE</div>
-        <nav>
-          {navigation.map((item) => (
+        <nav aria-label="Main navigation">
+          {(['workflows', 'connections', 'runs'] as const).map((v) => (
             <button
-              key={item.id}
-              className={`nav-item ${view === item.id || (view === 'builder' && item.id === 'workflows') ? 'selected' : ''}`}
-              onClick={() => navigate(item.id)}
+              key={v}
+              aria-current={
+                view === v || (v === 'workflows' && view === 'home') ? 'page' : undefined
+              }
+              onClick={() => navigate(v)}
             >
-              <Icon name={item.icon} />
-              {item.title}
-              {item.id === 'workflows' && <span className="nav-count">{workflows.length}</span>}
+              {v === 'runs' ? 'Activity' : v === 'workflows' ? 'Workflows' : 'Connections'}
             </button>
           ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="local-card">
-            <span className={`health-dot ${health?.ollama ? 'online' : ''}`} />
-            <strong>{health?.ollama ? 'Local AI available' : 'Gemini or optional local AI'}</strong>
-            <p>
-              Your workflows. Your computer.
-              <br />
-              Choose AI per workflow.
-            </p>
-            <button onClick={() => navigate('settings')}>
-              Manage Ollama <Icon name="ArrowUpRight" size={13} />
-            </button>
-          </div>
-          <button
-            className={`nav-item ${view === 'settings' ? 'selected' : ''}`}
-            onClick={() => navigate('settings')}
-          >
-            <Icon name="Settings2" />
+          <button aria-current={view === 'members' ? 'page' : undefined} onClick={() => navigate('members')}>
+            Members
+          </button>
+          <button aria-current={view === 'notes' ? 'page' : undefined} onClick={() => navigate('notes')}>
+            Notes
+          </button>
+          <button aria-current={view === 'templates' ? 'page' : undefined} onClick={() => navigate('templates')}>
+            Templates
+          </button>
+          <button aria-current={view === 'settings' ? 'page' : undefined} onClick={() => navigate('settings')}>
             Workspace settings
           </button>
-          <button className="nav-item" onClick={() => navigate('account')}>
-            <Icon name="User" />
-            Account settings
-          </button>
-          {account?.isAdmin && (
-            <>
-              <button className="nav-item" onClick={() => navigate('admin')}>
-                <Icon name="Users" />
-                Manage accounts
-              </button>
-              <button className="nav-item" onClick={() => navigate('installation')}>
-                <Icon name="Server" />
-                Installation settings
-              </button>
-            </>
-          )}
-          <div className="owner-label">
-            <span className="owner-avatar">Y</span>
-            <span>
-              {account?.displayName}
-              <small>@{account?.username}</small>
-            </span>
+        </nav>
+        <details className="workspace-menu profile-menu">
+          <summary aria-label="Open profile menu">
+            <span className="profile-avatar">{(account?.displayName || account?.username || 'U').slice(0, 1).toUpperCase()}</span>
+          </summary>
+          <div className="simple-stack">
+            <button className="text-button" onClick={() => navigate('settings')}>
+              Workspace settings & Trash
+            </button>
+            <button className="text-button" onClick={() => setWorkspaceManager(true)}>
+              Switch workspace
+            </button>
+            <button className="text-button" onClick={() => navigate('account')}>
+              Profile and account
+            </button>
             <button
-              className="icon-button"
-              title="Sign out"
+              className="text-button"
               onClick={() =>
                 void flushPendingSaves()
                   .then(() => post('auth/logout'))
@@ -315,316 +306,141 @@ export function Studio() {
                   .catch((e) => setError(e.message))
               }
             >
-              <Icon name="ExternalLink" size={15} />
+              Sign out
             </button>
           </div>
-        </div>
-      </aside>
-      <div className="main-shell">
-        <header className="topbar">
-          <div className="breadcrumbs">
-            Workspace <Icon name="ChevronRight" size={14} />
-            <strong>
-              {view === 'builder'
-                ? 'Workflow builder'
-                : (navigation.find((n) => n.id === view)?.title ?? 'Settings')}
-            </strong>
-          </div>
-          <div className="topbar-right">
-            <span className="local-badge">
-              <Icon name="ShieldCheck" size={14} />
-              Local installation
-            </span>
-            <button
-              className="icon-button"
-              title="Setup and help"
-              onClick={() => navigate('settings')}
-            >
-              <Icon name="CircleHelp" size={19} />
-            </button>
-          </div>
-        </header>
+        </details>
+      </header>
+      <div className="automation-status" role="status">
+        <span className={`health-dot ${health?.worker ? 'online' : ''}`} />
+        {health?.worker ? 'Automation service running' : 'Automation service unavailable'} · This
+        computer must stay awake for automatic workflows.
+      </div>
+      <main className="simple-main">
+        <ErrorMessage message={error} />
         {account?.mustCompleteProfile ? (
-          <main className="page-content">
-            <AccountView account={account} onChanged={() => window.location.reload()} />
-          </main>
-        ) : !workspace && !['account', 'admin', 'installation'].includes(view) ? (
-          <main className="page-content">
-            <ErrorMessage message={error} />
-            <Empty
-              title="Create a workspace"
-              text="Keep different projects in separate private workspaces."
-            >
-              <button className="button primary" onClick={() => setWorkspaceManager(true)}>
-                Manage workspaces
-              </button>
-            </Empty>
-          </main>
+          <AccountView account={account} onChanged={() => window.location.reload()} />
+        ) : !workspace && view !== 'account' ? (
+          <Empty title="Choose a workspace" text="Create or select a private workspace to begin.">
+            <button className="button primary" onClick={() => setWorkspaceManager(true)}>
+              Choose workspace
+            </button>
+          </Empty>
         ) : view === 'builder' && workflowId ? (
           <Builder
-            readOnly={workspace?.role === 'viewer'}
             key={workflowId}
             id={workflowId}
+            readOnly={!canEdit}
             onBack={() => {
               navigate('workflows');
               void refresh();
             }}
-            onRun={() => {
-              navigate('runs');
-              void refresh();
-            }}
+            onRun={() => void refresh()}
           />
         ) : (
-          <main className="page-content">
-            <ErrorMessage message={error} />
-            {view === 'home' && (
-              <>
+          <>
+            {(view === 'workflows' || view === 'home') && (
+              <div className="simple-stack">
                 <div className="page-heading">
                   <div>
-                    <div className="eyebrow">YOUR AUTOMATION WORKSPACE</div>
-                    <h1>A little less busywork.</h1>
-                    <p>Turn everyday tasks into workflows that take care of themselves.</p>
+                    <h1>Your workflows</h1>
+                    <p>Choose what starts a task. Add what happens next.</p>
                   </div>
-                  <button className="button primary" onClick={() => setNewDialog(true)}>
-                    <Icon name="Plus" size={17} />
-                    New workflow
+                  <button
+                    className="button primary"
+                    disabled={!canEdit}
+                    onClick={() => void create()}
+                  >
+                    <Icon name="Plus" size={16} />
+                    Create workflow
                   </button>
                 </div>
-                <section className="create-hero">
-                  <div className="hero-copy">
-                    <span className="pill">
-                      <Icon name="Sparkles" size={13} />
-                      POWERED BY LOCAL AI
-                    </span>
-                    <h2>
-                      What would you like
-                      <br />
-                      to automate?
-                    </h2>
-                    <p>
-                      Describe an idea in your own words.
-                      <br />
-                      We’ll help you connect the steps.
-                    </p>
-                    <button className="button dark" onClick={() => setDescribe(true)}>
-                      <Icon name="WandSparkles" size={17} />
-                      Describe a workflow
-                      <Icon name="ArrowRight" size={16} />
-                    </button>
-                  </div>
-                  <div className="hero-visual" aria-hidden="true">
-                    <div className="hero-grid" />
-                    <div className="hero-workflow">
-                      <div className="hero-node">
-                        <StepIcon type="trigger.schedule" />
-                        <span>
-                          Every evening<small>8:00 PM · Your timezone</small>
-                        </span>
-                        <Icon name="Check" size={15} />
-                      </div>
-                      <div className="hero-wire" />
-                      <div className="hero-node ai">
-                        <StepIcon type="ai.summarize" />
-                        <span>
-                          Make a quick summary<small>With AI on your computer</small>
-                        </span>
-                        <span className="tiny-stars">✦</span>
-                      </div>
-                      <div className="hero-wire" />
-                      <div className="hero-node">
-                        <StepIcon type="telegram.send" />
-                        <span>
-                          Send it to me<small>Telegram · Personal chat</small>
-                        </span>
-                        <Icon name="Check" size={15} />
-                      </div>
-                    </div>
-                    <div className="hero-caption">
-                      <span className="health-dot online" />
-                      One idea. A few simple steps.
-                    </div>
-                  </div>
-                </section>
-                <div className="metric-grid">
-                  <div className="metric">
-                    <span>
-                      Active workflows
-                      <Icon name="Workflow" size={17} />
-                    </span>
-                    <strong>
-                      {active}
-                      <small>of {workflows.length} total</small>
-                    </strong>
-                  </div>
-                  <div className="metric">
-                    <span>
-                      Successful runs
-                      <Icon name="CheckCircle2" size={17} />
-                    </span>
-                    <strong>
-                      {succeeded}
-                      <small>in recent history</small>
-                    </strong>
-                  </div>
-                  <div className="metric">
-                    <span>
-                      Needs attention
-                      <Icon name="CircleHelp" size={17} />
-                    </span>
-                    <strong>
-                      {needsAttention}
-                      <small>
-                        {needsAttention ? 'Review your run history' : 'You’re all caught up'}
-                      </small>
-                    </strong>
-                  </div>
-                </div>
-                <div className="section-heading">
-                  <div>
-                    <h2>Start with something useful</h2>
-                    <p>A few ready-to-use ideas. Make them your own.</p>
-                  </div>
-                  <button className="text-button" onClick={() => navigate('templates')}>
-                    Explore templates <Icon name="ArrowRight" size={16} />
-                  </button>
-                </div>
-                <div className="template-grid home-templates">
-                  {templates.slice(0, 3).map((t) => (
-                    <TemplateCard key={t.id} template={t} onClick={() => void instantiate(t)} />
-                  ))}
-                </div>
-                <div className="section-heading">
-                  <div>
-                    <h2>Your workflows</h2>
-                    <p>Everything you’ve set in motion.</p>
-                  </div>
-                  <button className="text-button" onClick={() => navigate('workflows')}>
-                    View all <Icon name="ArrowRight" size={16} />
-                  </button>
-                </div>
-                {workflows.length ? (
-                  <div className="workflow-list">
-                    {workflows.slice(0, 4).map((w) => (
-                      <WorkflowRow
-                        key={w.id}
-                        workflow={w}
-                        onClick={() => navigate('builder', w.id)}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="welcome-strip">
-                    <span className="empty-icon">
-                      <Icon name="Workflow" />
-                    </span>
-                    <div>
-                      <strong>Your first workflow starts here</strong>
-                      <p>Try a template, describe an idea, or start with a blank canvas.</p>
-                    </div>
-                    <button className="button secondary" onClick={() => navigate('templates')}>
-                      Choose a template
-                      <Icon name="ArrowRight" size={15} />
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-            {view === 'workflows' && (
-              <>
-                <div className="page-heading">
-                  <div>
-                    <h1>My workflows</h1>
-                    <p>Small automations. More time for everything else.</p>
-                  </div>
-                  <div className="button-group">
-                    <label className="button secondary file-button">
-                      <Icon name="Upload" size={16} />
-                      Import
-                      <input
-                        type="file"
-                        accept="application/json,.json"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file)
-                            void file
-                              .text()
-                              .then(JSON.parse)
-                              .then((data) => post('workflows/import', data))
-                              .then(refresh)
-                              .catch((e) => setError(e.message));
-                        }}
-                      />
-                    </label>
-                    <button className="button primary" onClick={() => setNewDialog(true)}>
-                      <Icon name="Plus" size={17} />
-                      New workflow
-                    </button>
-                  </div>
-                </div>
-                <div className="list-toolbar">
-                  <div className="search-input">
-                    <Icon name="Search" size={17} />
+                {workflows.length > 0 && (
+                  <label>
+                    Find a workflow
                     <input
-                      placeholder="Search your workflows…"
+                      type="search"
+                      placeholder="Search workflows by name"
+                      aria-label="Find a workflow"
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                     />
-                  </div>
-                  <span className="muted">{workflows.length} workflows</span>
-                </div>
+                  </label>
+                )}
                 {workflows.length ? (
-                  <div className="workflow-list">
+                  <div className="simple-stack">
                     {workflows
                       .filter((w) => w.name.toLowerCase().includes(search.toLowerCase()))
                       .map((w) => (
-                        <WorkflowRow
-                          key={w.id}
-                          workflow={w}
-                          onClick={() => navigate('builder', w.id)}
-                        />
+                        <div className="simple-workflow-row" key={w.id}>
+                          <button
+                            className="workflow-row"
+                            onClick={() => navigate('builder', w.id)}
+                          >
+                            <Icon name="Workflow" />
+                            <span className="workflow-row-name">
+                              <strong>{w.name}</strong>
+                              <small>
+                                {w.draft.nodes.length} steps · Edited {shortDate(w.updatedAt)}
+                              </small>
+                            </span>
+                            <span>{w.enabled ? 'On' : 'Draft / Off'}</span>
+                            {w.runs?.[0] && <Status status={w.runs[0].status} />}
+                          </button>
+                          <a
+                            className="text-button"
+                            href={`/w/${workspace?.id}?view=builder&id=${w.id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`Open ${w.name} in a new tab`}
+                          >
+                            New tab
+                          </a>
+                          <button
+                            className="text-button danger"
+                            disabled={!canEdit}
+                            onClick={() => void trash(w)}
+                            aria-label={`Move ${w.name} to Trash`}
+                          >
+                            <Icon name="Trash2" size={17} />
+                            Trash
+                          </button>
+                        </div>
                       ))}
                   </div>
                 ) : (
                   <Empty
-                    title="A good place to start"
-                    text="Pick a template or describe a task you’d love to stop doing manually."
-                  >
-                    <button className="button primary" onClick={() => navigate('templates')}>
-                      Explore templates
-                      <Icon name="ArrowRight" size={16} />
-                    </button>
-                  </Empty>
+                    title="Your first automation starts here"
+                    text="Send an email when you click Run, or summarize new emails automatically."
+                  />
                 )}
-              </>
+              </div>
             )}
-            {view === 'templates' && (
-              <TemplateGallery templates={templates} onChoose={instantiate} />
-            )}
-            {view === 'connections' && <ConnectionsView readOnly={workspace?.role === 'viewer'} />}
-            {view === 'notes' && <NotesView readOnly={workspace?.role === 'viewer'} />}
+            {view === 'connections' && <ConnectionsView readOnly={!canEdit} />}
             {view === 'runs' && <RunsView />}
+            {view === 'members' && workspace && <MembersView workspace={workspace} />}
+            {view === 'notes' && <NotesView canEdit={canEdit} />}
+            {view === 'templates' && (
+              <div className="simple-stack">
+                <div className="page-heading"><div><h1>Templates</h1><p>Start quickly with a ready-made workflow, then edit the steps for your needs.</p></div></div>
+                <section className="template-gallery settings-card"><div className="template-grid">{templates.map((template) => <article className="template-card" key={template.name}><h2>{template.name}</h2><p>{template.description}</p><button className="button secondary" disabled={!canEdit} onClick={() => void create(template.definition, template.name)}>Use template</button></article>)}</div></section>
+              </div>
+            )}
             {view === 'settings' &&
               (workspace?.role === 'owner' ? (
                 <SettingsView />
               ) : (
-                <p className="field-note">
-                  Only the owner can change workspace settings or download backups. Workflow editors
-                  can configure each workflow’s schedule and AI settings in the builder.
+                <p>
+                  Only the workspace owner can change defaults. You can still override service
+                  connections in workflows if you have editor access.
                 </p>
               ))}
             {view === 'account' && account && (
               <AccountView account={account} onChanged={() => window.location.reload()} />
-            )}
-            {view === 'admin' && account?.isAdmin && <AdminView />}
-            {view === 'installation' && account?.isAdmin && <InstallationView />}
-            <footer className="page-footer">
-              <Icon name="ShieldCheck" size={14} />
-              <span>Built to run on your computer. Choose local or connected AI per workflow.</span>
-              <span>NEURAL FORGE</span>
-            </footer>
-          </main>
+            )}{' '}
+          </>
         )}
-      </div>
+      </main>
       {workspaceManager && (
         <WorkspaceManager
           current={workspace}
@@ -636,122 +452,6 @@ export function Studio() {
           }}
         />
       )}
-      {newDialog && (
-        <Modal
-          title="How would you like to start?"
-          subtitle="There’s no wrong starting point. You can always change the steps."
-          onClose={() => setNewDialog(false)}
-        >
-          <div className="start-options">
-            <button
-              onClick={() => {
-                setNewDialog(false);
-                setDescribe(true);
-              }}
-            >
-              <span className="option-icon purple">
-                <Icon name="WandSparkles" />
-              </span>
-              <span>
-                <strong>Describe a workflow</strong>
-                <small>Tell your selected AI provider what you have in mind</small>
-              </span>
-              <Icon name="ChevronRight" />
-            </button>
-            <button
-              onClick={() => {
-                setNewDialog(false);
-                navigate('templates');
-              }}
-            >
-              <span className="option-icon green">
-                <Icon name="LayoutGrid" />
-              </span>
-              <span>
-                <strong>Choose a template</strong>
-                <small>Start with a working example</small>
-              </span>
-              <Icon name="ChevronRight" />
-            </button>
-            <div className="blank-start">
-              <label>
-                Or start from scratch
-                <input
-                  aria-label="Workflow name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
-              <button className="button secondary" onClick={() => void create()}>
-                Build visually
-                <Icon name="ArrowRight" size={16} />
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
-      {describe && (
-        <DescribeDialog
-          onClose={() => setDescribe(false)}
-          onCreate={async (definition, title) => {
-            await create(definition, title);
-            setDescribe(false);
-          }}
-        />
-      )}
     </div>
-  );
-}
-export function TemplateCard({
-  template,
-  onClick,
-}: {
-  template: WorkflowTemplate;
-  onClick: () => void;
-}) {
-  return (
-    <button className="template-card" onClick={onClick}>
-      <div className="template-card-top">
-        <span className="category-label">{template.category}</span>
-        <Icon name="ArrowUpRight" size={17} />
-      </div>
-      <h3>{template.name}</h3>
-      <p>{template.description}</p>
-      <div className="template-card-bottom">
-        <div className="mini-apps">
-          {[...new Set(template.definition.nodes.map((n) => n.type.split('.')[0]))]
-            .slice(0, 3)
-            .map((type) => (
-              <StepIcon key={type} type={type!} small />
-            ))}
-          <span>{template.definition.nodes.length} steps</span>
-        </div>
-        <span className="easy-label">Guided setup</span>
-      </div>
-    </button>
-  );
-}
-function WorkflowRow({ workflow: w, onClick }: { workflow: Workflow; onClick: () => void }) {
-  return (
-    <button className="workflow-row" onClick={onClick}>
-      <span className="workflow-row-icon">
-        <Icon name="Workflow" size={21} />
-      </span>
-      <span className="workflow-row-name">
-        <strong>{w.name}</strong>
-        <small>
-          {w.draft.nodes.length} steps <span>·</span> Edited {shortDate(w.updatedAt)}
-        </small>
-        {w.checkpoints?.[0]?.value.error && (
-          <small className="text-error">Trigger needs attention</small>
-        )}
-      </span>
-      <span className={`workflow-state ${w.enabled ? 'enabled' : ''}`}>
-        <span />
-        {w.enabled ? 'Active' : 'Draft'}
-      </span>
-      {w.runs?.[0] && <Status status={w.runs[0].status} />}
-      <Icon name="ChevronRight" size={17} />
-    </button>
   );
 }

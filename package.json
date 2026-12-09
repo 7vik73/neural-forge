@@ -7,12 +7,12 @@
     "node": ">=24 <25"
   },
   "scripts": {
-    "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
+    "build": "node scripts/prepare-search-model.mjs && pnpm -r build",
+    "typecheck": "pnpm -r typecheck && node scripts/check-module-boundaries.mjs",
     "test": "pnpm build:packages && vitest run",
     "test:integration": "pnpm build:packages && pnpm --filter @forge/backend build && vitest run --config vitest.integration.config.ts",
     "test:e2e": "playwright test",
-    "dev": "pnpm build:packages && concurrently -k -n api,worker,web 'pnpm --filter @forge/backend dev' 'pnpm --filter @forge/backend dev:worker' 'pnpm --filter @forge/web dev'",
+    "dev": "node scripts/prepare-search-model.mjs && pnpm build:packages && concurrently -k -n api,worker,web 'pnpm --filter @forge/backend dev' 'pnpm --filter @forge/backend dev:worker' 'pnpm --filter @forge/web dev'",
     "build:packages": "pnpm --filter './packages/**' build",
     "setup": "node scripts/manage.mjs setup",
     "start": "node scripts/manage.mjs start",
@@ -20,7 +20,9 @@
     "status": "node scripts/manage.mjs status",
     "diagnostics": "node scripts/manage.mjs diagnostics",
     "db:migrate": "pnpm --filter @forge/backend db:migrate",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "prepare:search": "node scripts/prepare-search-model.mjs",
+    "check:boundaries": "node scripts/check-module-boundaries.mjs"
   },
   "devDependencies": {
     "@forge/contracts": "workspace:*",
@@ -31,7 +33,7 @@
     "prettier": "3.6.2",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
-    "vitest": "4.0.18",
+    "vitest": "4.1.12",
     "@forge/connectors": "workspace:*",
     "@forge/workflow": "workspace:*"
   }

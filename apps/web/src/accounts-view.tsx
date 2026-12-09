@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { api, post, openWorkspace, type Account, type Workspace } from './lib';
-import { ErrorMessage, Icon, Modal, Loading } from './ui';
+import { api, openWorkspace, post, type Account, type Workspace } from './lib';
+import { ErrorMessage, Icon, Loading, Modal } from './ui';
 
 export function AuthView({
   initialized = true,
@@ -14,6 +14,8 @@ export function AuthView({
   const [username, setUsername] = useState(''),
     [password, setPassword] = useState(''),
     [token, setToken] = useState('');
+  const [inviteDetails, setInviteDetails] = useState<{ workspaceName: string; role: string }>();
+  const [inviteMode, setInviteMode] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
@@ -30,6 +32,14 @@ export function AuthView({
           : 'login',
     );
     if (hash.has('reset')) setToken(hash.get('reset')!);
+    if (hash.has('invite')) {
+      setToken(hash.get('invite')!);
+      setInviteMode(true);
+      void api<{ workspaceName: string; role: string }>(`auth/invites/${encodeURIComponent(hash.get('invite')!)}`)
+        .then(setInviteDetails)
+        .then(() => setNotice('Create your account to join the invited workspace.'))
+        .catch((e) => setNotice((e as Error).message));
+    }
     if (window.location.hash) window.history.replaceState({}, '', window.location.pathname);
   }, [initialized]);
   async function submit() {
@@ -44,7 +54,10 @@ export function AuthView({
               username,
               password,
               ...(mode === 'register'
-                ? { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+                ? {
+                    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                    ...(inviteMode ? { inviteToken: token } : {}),
+                  }
                 : {}),
             },
       );
@@ -65,7 +78,7 @@ export function AuthView({
         <span className="brand-symbol">
           <Icon name="Workflow" size={25} />
         </span>
-        neuralforge
+        Multi-user Workflow Automation Platform
       </div>
       <section className="setup-card">
         <span className="pill">YOUR WORKFLOW STUDIO</span>
@@ -78,9 +91,17 @@ export function AuthView({
         </h1>
         <p>
           {mode === 'register'
-            ? 'Organize your workflows in private or shared workspaces.'
+            ? inviteMode
+              ? 'Create your account and join the shared workspace.'
+              : 'Organize your workflows in private or shared workspaces.'
             : 'Sign in to your account and choose a workspace.'}
         </p>
+        {inviteDetails && (
+          <p className="success-message">
+            You are joining <strong>{inviteDetails.workspaceName}</strong> as an{' '}
+            <strong>{inviteDetails.role}</strong>.
+          </p>
+        )}
         {notice && <p className="success-message">{notice}</p>}
         <form
           onSubmit={(e) => {
@@ -138,7 +159,7 @@ export function AuthView({
         </p>
         {mode === 'login' && (
           <small>
-            Forgot your password? Ask your installation administrator for a recovery link.
+          Forgot your password? Ask the workspace owner for help.
           </small>
         )}
       </section>
@@ -162,7 +183,6 @@ export function WorkspaceManager({
     [error, setError] = useState('');
   const [editing, setEditing] = useState(''),
     [rename, setRename] = useState('');
-  const [sharing, setSharing] = useState<Workspace>();
   const [confirm, setConfirm] = useState<Workspace>(),
     [password, setPassword] = useState('');
   async function load() {
@@ -215,7 +235,7 @@ export function WorkspaceManager({
                 >
                   <Icon name="FolderOpen" size={17} />
                   {w.name}
-                  {current?.id === w.id && <small>Current</small>}
+                  {current?.id === w.id && <small>Current · {w.role}</small>}
                   <small>
                     {w.role !== 'owner'
                       ? `Shared with me · ${w.role}`
@@ -224,11 +244,17 @@ export function WorkspaceManager({
                         : 'Private workspace'}
                   </small>
                 </button>
+                <a
+                  className="text-button"
+                  href={`/w/${w.id}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`Open ${w.name} in a new tab`}
+                >
+                  New tab
+                </a>
                 {w.role === 'owner' && (
                   <div className="button-group">
-                    <button className="text-button" onClick={() => setSharing(w)}>
-                      Share
-                    </button>
                     <button
                       className="text-button"
                       onClick={() => {
@@ -378,15 +404,6 @@ export function WorkspaceManager({
           </div>
         )}
       </div>
-      {sharing && (
-        <Members
-          workspace={sharing}
-          onClose={() => {
-            setSharing(undefined);
-            void load();
-          }}
-        />
-      )}
     </Modal>
   );
 }
@@ -501,9 +518,8 @@ export function AccountView({ account, onChanged }: { account: Account; onChange
         <section className="settings-card full">
           <h2>Delete your account</h2>
           <p>
-            Your automations stop and your workspaces move to trash for 30 days. An administrator
-            can restore your account during that period. The last active administrator cannot be
-            deleted.
+            Your automations stop and your workspaces move to trash for 30 days. A workspace owner
+            can help restore access. Workspace membership controls who can use each workspace.
           </p>
           <button className="text-button danger" onClick={() => setDeleting(!deleting)}>
             Delete account
@@ -698,13 +714,6 @@ export function InstallationView() {
             />
           </label>
           <label>
-            Default local model
-            <input
-              value={settings.model}
-              onChange={(e) => setSettings({ ...settings, model: e.target.value })}
-            />
-          </label>
-          <label>
             Default retention days
             <input
               type="number"
@@ -717,99 +726,145 @@ export function InstallationView() {
           <button className="button primary">Save installation defaults</button>
         </form>
         <p>
-          Four shared execution slots. One Ollama request at a time. Full installation backups and
-          administrator recovery are local operator commands.
+          Four shared execution slots. Gemini requests are queued to respect provider limits. Full
+          installation backups and administrator recovery are operator commands.
         </p>
       </section>
     </>
   );
 }
 
-function Members({ workspace, onClose }: { workspace: Workspace; onClose: () => void }) {
+export function MembersView({ workspace }: { workspace: Workspace }) {
   const [members, setMembers] = useState<any[]>([]),
-    [username, setUsername] = useState(''),
-    [role, setRole] = useState('editor'),
+    [invites, setInvites] = useState<{ role: 'editor' | 'viewer'; status: 'active' | 'revoked' | 'not_created'; active: boolean; createdAt: string | null }[]>([]),
+    [links, setLinks] = useState<Partial<Record<'editor' | 'viewer', string>>>({}),
     [error, setError] = useState('');
-  const load = () => api<any[]>(`workspaces/${workspace.id}/members`).then(setMembers);
+  const load = async () => {
+    const [memberRows, inviteRows] = await Promise.all([
+      api<any[]>(`workspaces/${workspace.id}/members`),
+      workspace.role === 'owner'
+        ? api<typeof invites>(`workspaces/${workspace.id}/invites`)
+        : Promise.resolve([]),
+    ]);
+    setMembers(memberRows);
+    setInvites(inviteRows);
+  };
   useEffect(() => {
     void load().catch((e) => setError(e.message));
   }, [workspace.id]);
-  async function act(work: () => Promise<any>) {
+  async function createLink(role: 'editor' | 'viewer', regenerate = false) {
     try {
-      await work();
+      const result = await post<{ url: string }>(
+        regenerate
+          ? `workspaces/${workspace.id}/invites/${role}/regenerate`
+          : `workspaces/${workspace.id}/invites`,
+        regenerate ? undefined : { role },
+      );
+      setLinks((current) => ({ ...current, [role]: result.url }));
       await load();
-      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  async function revokeLink(role: 'editor' | 'viewer') {
+    try {
+      await post(`workspaces/${workspace.id}/invites/${role}/revoke`);
+      setLinks((current) => ({ ...current, [role]: undefined }));
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  async function copyLink(role: 'editor' | 'viewer') {
+    try {
+      let url = links[role];
+      if (!url) {
+        const result = await post<{ url: string }>(`workspaces/${workspace.id}/invites`, { role });
+        url = result.url;
+        setLinks((current) => ({ ...current, [role]: url }));
+        await load();
+      }
+      await navigator.clipboard.writeText(url);
     } catch (e) {
       setError((e as Error).message);
     }
   }
   return (
-    <Modal
-      title={`Share ${workspace.name}`}
-      subtitle="Add an existing account on this computer. Editors can use this workspace’s connected apps."
-      onClose={onClose}
-    >
-      <div className="workspace-manager">
-        <ErrorMessage message={error} />
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void act(async () => {
-              await post(`workspaces/${workspace.id}/members`, { username, role });
-              setUsername('');
-            });
-          }}
-        >
-          <label>
-            Member username
-            <input value={username} onChange={(e) => setUsername(e.target.value)} required />
-          </label>
-          <label>
-            Role
-            <select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)}>
-              <option value="editor">Editor</option>
-              <option value="viewer">Viewer</option>
-            </select>
-          </label>
-          <button className="button primary">Add member</button>
-        </form>
+    <div className="simple-stack members-page">
+      <div className="page-heading">
+        <div>
+          <h1>{workspace.name} members</h1>
+          <p>See who can access this workspace and what they can do.</p>
+        </div>
+        <span className="role-badge">Your role: {workspace.role}</span>
+      </div>
+      <ErrorMessage message={error} />
+      {workspace.role === 'owner' && (
+        <section className="settings-card simple-stack">
+          <h2>Invite people</h2>
+          <p className="muted">Share a local link. It stays active until you revoke it.</p>
+          {(['editor', 'viewer'] as const).map((role) => {
+            const invite = invites.find((item) => item.role === role);
+            return (
+              <div className="account-row" key={role}>
+                <div>
+                  <strong>{role === 'editor' ? 'Editor access' : 'Viewer access'}</strong>
+                  <small>
+                    {invite?.status === 'active'
+                      ? 'Active link'
+                      : invite?.status === 'revoked'
+                        ? 'Revoked link'
+                        : 'Not created'}
+                  </small>
+                </div>
+                <div className="button-group">
+                  <button className="button secondary" onClick={() => void createLink(role)}>
+                    {invite?.active ? 'Show link' : 'Create link'}
+                  </button>
+                  {invite?.active && (
+                    <>
+                      <button className="button secondary" onClick={() => void copyLink(role)}>
+                        Copy link
+                      </button>
+                      <button className="text-button" onClick={() => void createLink(role, true)}>
+                        Regenerate
+                      </button>
+                      <button className="text-button danger" onClick={() => void revokeLink(role)}>
+                        Revoke
+                      </button>
+                    </>
+                  )}
+                </div>
+                {links[role] && (
+                  <input aria-label={`${role} invite link`} readOnly value={links[role]} onFocus={(e) => e.currentTarget.select()} />
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
+      <section className="settings-card simple-stack">
+        <h2>People with access</h2>
         <div className="account-list">
           {members.map((m) => (
             <div className="account-row" key={m.userId}>
-              <strong>{m.user.username}</strong>
-              <select
-                aria-label={`Role for ${m.user.username}`}
-                value={m.role}
-                onChange={(e) =>
-                  void act(() =>
-                    api(`workspaces/${workspace.id}/members/${m.userId}`, {
-                      method: 'PATCH',
-                      body: { role: e.target.value },
-                    }),
-                  )
-                }
-              >
-                <option value="editor">Editor</option>
-                <option value="viewer">Viewer</option>
-              </select>
-              <button
-                className="text-button danger"
-                onClick={() =>
-                  void act(() =>
-                    api(`workspaces/${workspace.id}/members/${m.userId}`, { method: 'DELETE' }),
-                  )
-                }
-              >
-                Remove
-              </button>
+              <div>
+                <strong>{m.user.displayName || m.user.username}</strong>
+                <small>{m.user.username}</small>
+              </div>
+              <span className={`role-badge role-${m.role}`}>{m.role}</span>
             </div>
           ))}
         </div>
-        {!members.length && (
-          <p className="muted">This workspace is private. Add a member to share it.</p>
-        )}
-      </div>
-    </Modal>
+        {!members.length && <p className="muted">No members found.</p>}
+      </section>
+      <section className="settings-card simple-stack">
+        <h2>Role permissions</h2>
+        <p><strong>Owner:</strong> manage members, settings, connections, workflows, files, and backups.</p>
+        <p><strong>Editor:</strong> create and edit workflows and use workspace connections.</p>
+        <p><strong>Viewer:</strong> view workflows, connections, activity, and members without editing.</p>
+      </section>
+    </div>
   );
 }
 

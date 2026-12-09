@@ -11,6 +11,9 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   const headers = new Headers(request.headers);
   for (const key of ['host', 'connection', 'content-length', 'transfer-encoding'])
     headers.delete(key);
+  headers.delete('x-forge-client-ip');
+  if (process.env.FORGE_HOSTED === '1')
+    headers.set('x-forge-client-ip', request.headers.get('x-real-ip') ?? 'unknown');
   try {
     const init: RequestInit & { duplex?: 'half' } = {
       method: request.method,
@@ -37,11 +40,11 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   }
 }
 export {
-  proxy as GET,
-  proxy as POST,
-  proxy as PATCH,
   proxy as DELETE,
-  proxy as PUT,
-  proxy as OPTIONS,
+  proxy as GET,
   proxy as HEAD,
+  proxy as OPTIONS,
+  proxy as PATCH,
+  proxy as POST,
+  proxy as PUT,
 };

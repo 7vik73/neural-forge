@@ -9,9 +9,9 @@ export const headers = {
 };
 export async function seedBrowserAccount() {
   dotenv({ path: '.env', quiet: true });
-  const { Database } = await import('../../apps/backend/dist/database.js');
-  const { Workspaces } = await import('../../apps/backend/dist/workspaces.js');
-  const { passwordHash } = await import('../../apps/backend/dist/security.js');
+  const { Database } = await import('../../apps/backend/dist/infrastructure/database.js');
+  const { Workspaces } = await import('../../apps/backend/dist/identity/workspaces.js');
+  const { passwordHash } = await import('../../apps/backend/dist/infrastructure/security.js');
   const { config } = await import('../../apps/backend/dist/config.js');
   const db = new Database();
   const prefix = `e2e_${randomUUID().slice(0, 8)}`,

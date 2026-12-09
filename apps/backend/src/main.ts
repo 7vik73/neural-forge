@@ -1,14 +1,14 @@
-import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import { json as expressJson } from 'express';
+import 'reflect-metadata';
 import { AppModule } from './app.module.js';
 import { config, requireConfig } from './config.js';
-import { Errors } from './controllers.js';
-import { accessScope } from './scope.js';
-import { migrateLegacyFiles } from './storage.js';
-import { Database } from './database.js';
+import { Errors } from './http/errors.js';
+import { accessScope } from './identity/scope.js';
+import { Database } from './infrastructure/database.js';
+import { migrateLegacyFiles } from './infrastructure/storage.js';
 requireConfig();
 const app = await NestFactory.create(AppModule, { bodyParser: false });
 app.use((req: any, res: any, next: () => void) => accessScope.run({}, next));
@@ -26,7 +26,7 @@ app.enableShutdownHooks();
 const document = SwaggerModule.createDocument(
   app,
   new DocumentBuilder()
-    .setTitle('Neural Forge local automation')
+    .setTitle('Neural Forge automation')
     .setVersion('1')
     .addCookieAuth('forge_session')
     .build(),
@@ -34,4 +34,4 @@ const document = SwaggerModule.createDocument(
 await migrateLegacyFiles(app.get(Database));
 SwaggerModule.setup('api/docs', app, document);
 await app.listen(config.port, config.bindAddress);
-console.log(`API ready on http://127.0.0.1:${config.port}`);
+console.log(`API ready on ${config.bindAddress}:${config.port}`);

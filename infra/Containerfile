@@ -11,6 +11,7 @@ COPY apps/web/package.json ./apps/web/package.json
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
 COPY packages ./packages
 COPY apps ./apps
+COPY scripts/prepare-search-model.mjs ./scripts/prepare-search-model.mjs
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN pnpm build
 
@@ -21,6 +22,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages ./packages
 COPY --from=build /app/apps/backend ./apps/backend
 COPY --from=build /app/package.json ./package.json
+COPY --from=build /app/.local/search-models ./models
+ENV SEARCH_MODEL_DIR=/app/models/
 ENV NODE_ENV=production
 CMD ["node", "apps/backend/dist/main.js"]
 

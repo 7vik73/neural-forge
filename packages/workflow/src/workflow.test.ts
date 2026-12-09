@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { constant, ref, type WorkflowDefinition } from '@forge/contracts';
-import { catalog, templates } from '../../connectors/src/catalog.js';
+import { catalog, createNode } from '../../connectors/src/catalog.js';
 import { frontier, readPath, resolveBinding, sanitizedExport, validateWorkflow } from './index.js';
 const graph = (): WorkflowDefinition => ({
   schemaVersion: 1,
@@ -116,23 +116,15 @@ describe('workflow interface', () => {
   });
   it('does not resolve inactive-branch outputs silently', () =>
     expect(() => resolveBinding(ref('no', 'text'), {}, {})).toThrow('unavailable'));
-  it('keeps incomplete templates editable but reports required setup', () => {
-    for (const t of templates) {
-      const structural = validateWorkflow(t.definition, catalog).filter(
-        (i) => !i.message.startsWith('Set “'),
-      );
-      expect(structural, t.name).toEqual([]);
-    }
-  });
   it('exports connection placeholders without mutating the draft', () => {
-    const g = structuredClone(templates.find((t) => t.id === 'daily-notes')!.definition);
+    const g=graph();g.nodes.push({...createNode('telegram.send','send'),config:{connectionId:'private-account-id',chatId:'123'},inputs:{text:constant('hello')}});
     g.nodes.at(-1)!.config.connectionId = 'private-account-id';
     const output = sanitizedExport(g);
     expect(JSON.stringify(output)).not.toContain('private-account-id');
     expect(g.nodes.at(-1)!.config.connectionId).toBe('private-account-id');
   });
   it('replaces account references inside list bodies too', () => {
-    const g = structuredClone(templates.find((t) => t.id === 'csv-classify')!.definition);
+    const g=graph();g.nodes.push(createNode('logic.foreach','loop'));
     const body = g.nodes.find((n) => n.type === 'logic.foreach')!.config
       .body as unknown as WorkflowDefinition;
     body.nodes.push({
@@ -148,7 +140,7 @@ describe('workflow interface', () => {
     expect(JSON.stringify(exported.definition)).toContain('connect-1');
   });
   it('rejects nested lists and excess graph size', () => {
-    const g = structuredClone(templates.find((t) => t.id === 'csv-classify')!.definition);
+    const g=graph();g.nodes.push(createNode('logic.foreach','loop'));
     const loop = g.nodes.find((n) => n.type === 'logic.foreach')!;
     const body = structuredClone(g);
     loop.config.body = body as any;

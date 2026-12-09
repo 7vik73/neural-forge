@@ -5,16 +5,16 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { templates } from '@forge/connectors';
+import { exampleWorkflows as templates } from './fixtures/workflows.js';
 dotenv({ path: '.env', quiet: true });
 it('upgrades the legacy owner, preserves data and verified files, and invalidates sessions', async () => {
   const { PrismaClient } = await import('../apps/backend/node_modules/@prisma/client/default.js');
-  const { Database } = await import('../apps/backend/dist/database.js');
+  const { Database } = await import('../apps/backend/dist/infrastructure/database.js');
   const { config } = await import('../apps/backend/dist/config.js');
   const { passwordHash, verifyPassword, encrypt } = await import(
-    '../apps/backend/dist/security.js'
+    '../apps/backend/dist/infrastructure/security.js'
   );
-  const { migrateLegacyFiles } = await import('../apps/backend/dist/storage.js');
+  const { migrateLegacyFiles } = await import('../apps/backend/dist/infrastructure/storage.js');
   const root = new PrismaClient(),
     name = `forge_migration_${randomUUID().slice(0, 8)}_test`;
   const url = new URL(process.env.DATABASE_URL!);
@@ -97,6 +97,7 @@ it('upgrades the legacy owner, preserves data and verified files, and invalidate
     apply('apps/backend/prisma/migrations/202610220003_workspaces/migration.sql');
     apply('apps/backend/prisma/migrations/202610220004_restored_history/migration.sql');
     apply('apps/backend/prisma/migrations/202610220005_shared_apps/migration.sql');
+    apply('apps/backend/prisma/migrations/202612090001_simple_automation/migration.sql');
     migrated = new Database({ datasources: { db: { url: url.toString() } } });
     const user = await migrated.user.findUniqueOrThrow({ where: { username: 'owner' } });
     expect(user.isAdmin).toBe(true);
@@ -112,9 +113,8 @@ it('upgrades the legacy owner, preserves data and verified files, and invalidate
       const flow = await migrated.workflow.findUniqueOrThrow({ where: { id: 'legacy-flow' } });
       expect(flow.publishedId).toBe('legacy-version');
       expect(flow.enabled).toBe(true);
-      expect((await migrated.note.findUniqueOrThrow({ where: { id: 'legacy-note' } })).text).toBe(
-        'Preserve my text',
-      );
+      const retired = await migrated.$queryRaw`SELECT to_regclass('public."Note"')::text AS name`;
+      expect(retired[0].name).toBeNull();
     });
     config.localFolder = folder;
     config.workspaceStorage = storage;
@@ -130,16 +130,31 @@ it('upgrades the legacy owner, preserves data and verified files, and invalidate
     ).toBeTruthy();
     // The same isolated database also verifies atomic first-registration promotion.
     await migrated.user.deleteMany();
-    const {Workspaces}=await import('../apps/backend/dist/workspaces.js');
-    const {Accounts,AuthController}=await import('../apps/backend/dist/accounts.js');
-    const service=new Workspaces(migrated,{} as any),accounts=new Accounts(migrated,service),auth=new AuthController(migrated,accounts,service);
-    const req={ip:'fresh-install-fixture',headers:{origin:config.appUrl,'x-forge-request':'1'}} as any;
-    const response={cookie:()=>{}} as any;
-    await Promise.all(['first_fixture','second_fixture'].map(username=>auth.register({username,password:'a fresh fixture password',timezone:'UTC'},req,response)));
+    const { Workspaces } = await import('../apps/backend/dist/identity/workspaces.js');
+    const { Accounts, AuthController } = await import('../apps/backend/dist/identity/accounts.js');
+    const service = new Workspaces(migrated, {} as any),
+      accounts = new Accounts(migrated, service),
+      auth = new AuthController(migrated, accounts, { auth: async () => {} } as any, service);
+    const req = {
+      ip: 'fresh-install-fixture',
+      headers: { origin: config.appUrl, 'x-forge-request': '1' },
+    } as any;
+    const response = { cookie: () => {} } as any;
+    await Promise.all(
+      ['first_fixture', 'second_fixture'].map((username) =>
+        auth.register(
+          { username, password: 'a fresh fixture password', timezone: 'UTC' },
+          req,
+          response,
+        ),
+      ),
+    );
     expect(await migrated.user.count()).toBe(2);
-    expect(await migrated.user.count({where:{isAdmin:true}})).toBe(1);
+    expect(await migrated.user.count({ where: { isAdmin: true } })).toBe(1);
     expect(await migrated.workspace.count()).toBe(2);
-    expect((await migrated.user.findMany()).every((u:any)=>u.displayName===u.username)).toBe(true);
+    expect((await migrated.user.findMany()).every((u: any) => u.displayName === u.username)).toBe(
+      true,
+    );
   } finally {
     config.localFolder = oldFolder;
     config.workspaceStorage = oldStorage;

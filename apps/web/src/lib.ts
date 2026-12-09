@@ -1,10 +1,9 @@
 import type {
-  WorkflowDefinition,
-  WorkflowTemplate,
   JsonObject,
   NodeDefinition,
+  WorkflowDefinition,
 } from '@forge/contracts';
-export type { WorkflowDefinition, WorkflowTemplate, JsonObject, NodeDefinition };
+export type { JsonObject, NodeDefinition, WorkflowDefinition };
 export type Account = {
   id: string;
   username: string;
@@ -33,8 +32,7 @@ export async function flushPendingSaves() {
 }
 export function apiUrl(path: string) {
   if (
-    /^(workflows|runs|connections|notes|files|ai|settings|backup|apps)(\/|\?|$)/.test(path) ||
-    /^templates\/[^/]+\/instantiate$/.test(path)
+    /^(workflows|runs|connections|files|ai|settings|backup|apps|catalog|notes)(\/|\?|$)/.test(path)
   ) {
     const workspaceId = window.location.pathname.match(/^\/w\/([^/]+)/)?.[1];
     if (!workspaceId) throw new Error('Choose a workspace first.');
@@ -54,8 +52,12 @@ export type Workflow = {
   revision: number;
   enabled: boolean;
   publishedId?: string;
+  deletedAt?: string | null;
   updatedAt: string;
   nextRun?: string;
+  triggerStatus?: string;
+  pendingEvents?:number;
+  sourceStatus?: {connectionId:string;initialized?:boolean;lastCheckedAt?:string;error?:string}[];
   runs?: { id: string; status: string; createdAt: string }[];
   checkpoints?: { value: { error?: string } }[];
 };
@@ -67,7 +69,6 @@ export type Connection = {
   apps?: string[];
   disabledApps?: string[];
 };
-export type Note = { id: string; title: string; text: string; updatedAt: string };
 export type Run = {
   restoredAt?: string | null;
   id: string;
@@ -121,22 +122,11 @@ export const shortDate = (value: string) =>
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const emptyGraph = (): WorkflowDefinition => ({
   schemaVersion: 1,
-  nodes: [
-    {
-      id: 'start',
-      type: 'trigger.manual',
-      version: 1,
-      label: 'Start when I click Run',
-      config: {},
-      inputs: {},
-      position: { x: 80, y: 120 },
-    },
-  ],
+  nodes: [],
   edges: [],
   settings: {
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     maxItems: 1000,
-    ai: { provider: 'gemini', dataPolicy: 'private' },
   },
 });
 export function download(name: string, data: unknown) {

@@ -33,6 +33,8 @@ model Workflow {
   updatedAt      DateTime @updatedAt
   versions       WorkflowVersion[]
   runs           Run[]
+  deletedAt      DateTime?
+  triggerEvents  TriggerEvent[]
   checkpoints    Checkpoint[]
 }
 model WorkflowVersion {
@@ -187,19 +189,6 @@ model SourceCheckpoint {
   revision  Int @default(0)
   updatedAt DateTime @updatedAt
 }
-model Note {
-  workspaceId String @default(dbgenerated())
-  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  @@index([workspaceId])
-  @@unique([workspaceId, id])
-  id         String @id @default(uuid())
-  title      String
-  text       String
-  effectKey  String? @unique
-  lastRunId  String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-}
 model Artifact {
   workspaceId String @default(dbgenerated())
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -228,6 +217,7 @@ model User {
   workspaces Workspace[]
   tokens AccountToken[]
   memberships WorkspaceMember[]
+  createdInvites WorkspaceInvite[]
 }
 model Workspace {
   id String @id @default(uuid())
@@ -251,10 +241,12 @@ model Workspace {
   connections Connection[]
   checkpoints Checkpoint[]
   sourceCheckpoints SourceCheckpoint[]
-  notes Note[]
+  triggerEvents TriggerEvent[]
   artifacts Artifact[]
   members WorkspaceMember[]
   aiUsage AIUsage[]
+  notes Note[]
+  invites WorkspaceInvite[]
 }
 model AccountToken {
   id String @id
@@ -263,6 +255,7 @@ model AccountToken {
   userId String?
   user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
   workspaceId String?
+  role String?
   connectionId String?
   createdById String?
   expiresAt DateTime
@@ -286,6 +279,19 @@ model WorkspaceMember {
   @@id([workspaceId, userId])
   @@index([userId])
 }
+model WorkspaceInvite {
+  id String @id @default(uuid())
+  workspaceId String
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  role String
+  tokenHash String @unique
+  generation String @default(uuid())
+  createdById String
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([workspaceId, role, revokedAt])
+}
 model AppCredential {
   provider String @id
   secret String
@@ -303,4 +309,32 @@ model AIUsage {
   outcome String
   createdAt DateTime @default(now())
   @@index([workspaceId, createdAt])
+}
+
+model Note {
+  workspaceId String @default(dbgenerated())
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  id String @id @default(uuid())
+  title String
+  text String
+  createdById String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([workspaceId, updatedAt])
+}
+
+model TriggerEvent {
+  id String @id @default(uuid())
+  workspaceId String @default(dbgenerated())
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflowId String
+  workflow Workflow @relation(fields: [workspaceId, workflowId], references: [workspaceId, id], onDelete: Cascade)
+  sourceId String
+  eventId String
+  input Json?
+  admitted Boolean @default(false)
+  createdAt DateTime @default(now())
+  @@unique([workflowId, sourceId, eventId])
+  @@index([workspaceId])
+  @@index([workflowId, admitted, createdAt])
 }

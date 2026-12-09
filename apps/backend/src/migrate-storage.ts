@@ -1,5 +1,5 @@
-import { Database } from './database.js';
-import { migrateLegacyFiles } from './storage.js';
+import { Database } from './infrastructure/database.js';
+import { migrateLegacyFiles } from './infrastructure/storage.js';
 const db = new Database();
 try {
   await db.onModuleInit();

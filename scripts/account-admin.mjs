@@ -1,4 +1,4 @@
-import { Database } from '../apps/backend/dist/database.js';
+import { Database } from '../apps/backend/dist/infrastructure/database.js';
 import { randomBytes, createHash } from 'node:crypto';
 const username = process.argv[2]?.trim().toLowerCase();
 if (!username) throw new Error('Usage: node scripts/manage.mjs reset-admin <username>');

@@ -8,6 +8,18 @@ onlyBuiltDependencies:
   - esbuild
   - sharp
   - '@nestjs/core'
+  - onnxruntime-node
+  - protobufjs
 ignoredBuiltDependencies:
   - '@scarf/scarf'
   - msgpackr-extract
+
+overrides:
+  deepmerge-ts: 8.0.0
+  body-parser: 2.4.0
+  multer: 2.5.0
+  minimatch: 11.0.10
+  effect: 3.22.1
+  glob: 14.0.6
+  cross-spawn: 7.1.1
+  shell-quote: 1.11.0

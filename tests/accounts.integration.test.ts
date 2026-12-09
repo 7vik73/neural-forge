@@ -1,13 +1,14 @@
 import { createRequire } from 'node:module';
 const backendRequire = createRequire(new URL('../apps/backend/package.json', import.meta.url));
 backendRequire('reflect-metadata');
-import { beforeAll, afterAll, expect, it } from 'vitest';
+import { beforeAll, afterAll, expect, it, vi } from 'vitest';
 import { config as dotenv } from 'dotenv';
 import { randomUUID } from 'node:crypto';
 import { rm, mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { templates, createNode } from '@forge/connectors';
+import { createNode } from '@forge/connectors';
+import { exampleWorkflows as templates } from './fixtures/workflows.js';
 import { constant } from '@forge/contracts';
 dotenv({ path: '.env', quiet: true });
 const url = new URL(process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL!);
@@ -59,18 +60,22 @@ async function invite(name: string) {
 beforeAll(async () => {
   storageRoot = await mkdtemp(join(tmpdir(), 'forge-accounts-files-'));
   process.env.WORKSPACE_STORAGE_ROOT = storageRoot;
+  const { RequestLimits } = await import('../apps/backend/dist/infrastructure/request-limits.js');
+  vi.spyOn(RequestLimits.prototype, 'auth').mockResolvedValue(undefined);
   const { NestFactory } = backendRequire('@nestjs/core');
   const cookieParser = backendRequire('cookie-parser');
   const { json } = backendRequire('express');
+  const { geminiAdapter } = await import('../apps/backend/dist/ai/ai-providers.js');
+  vi.spyOn(geminiAdapter, 'models').mockResolvedValue([{ name: 'gemini-3.5-flash-lite' }]);
   const { AppModule } = await import('../apps/backend/dist/app.module.js');
-  const { Database } = await import('../apps/backend/dist/database.js');
-  const { ExecutionEngine } = await import('../apps/backend/dist/engine.js');
-  const { Workspaces } = await import('../apps/backend/dist/workspaces.js');
-  const { Runtime } = await import('../apps/backend/dist/runtime.js');
-  const { passwordHash } = await import('../apps/backend/dist/security.js');
-  const { accessScope } = await import('../apps/backend/dist/scope.js');
+  const { Database } = await import('../apps/backend/dist/infrastructure/database.js');
+  const { ExecutionEngine } = await import('../apps/backend/dist/workflows/engine.js');
+  const { Workspaces } = await import('../apps/backend/dist/identity/workspaces.js');
+  const { Runtime } = await import('../apps/backend/dist/workflows/runtime.js');
+  const { passwordHash } = await import('../apps/backend/dist/infrastructure/security.js');
+  const { accessScope } = await import('../apps/backend/dist/identity/scope.js');
   scope = accessScope;
-  const { Errors } = await import('../apps/backend/dist/controllers.js');
+  const { Errors } = await import('../apps/backend/dist/http/errors.js');
   const { config } = await import('../apps/backend/dist/config.js');
   configuration = config;
   app = await NestFactory.create(AppModule, { logger: false, bodyParser: false });
@@ -97,7 +102,7 @@ beforeAll(async () => {
     where: { id: 'owner' },
     create: {
       id: 'owner',
-      settings: { timezone: 'UTC', model: 'qwen3:4b', retentionDays: 30, retainAIDetails: false },
+      settings: { timezone: 'UTC', retentionDays: 30, retainAIDetails: false },
     },
     update: {},
   });
@@ -150,15 +155,7 @@ it('registers two users and gives each multiple private workspaces', async () =>
 });
 it('denies other accounts and administrators workspace content', async () => {
   for (const cookie of [bob.cookie, admin.cookie]) {
-    for (const resource of [
-      'workflows',
-      'notes',
-      'connections',
-      'runs',
-      'files',
-      'settings',
-      'backup',
-    ])
+    for (const resource of ['workflows', 'connections', 'runs', 'files', 'settings', 'backup'])
       expect(
         (
           await request(
@@ -172,21 +169,6 @@ it('denies other accounts and administrators workspace content', async () => {
   }
 });
 it('isolates known resource IDs even between one owner’s workspaces', async () => {
-  const note = (
-    await request(alice.cookie, path(a, 'notes'), 'POST', {
-      title: 'Private note',
-      text: 'Only workspace A',
-    })
-  ).data;
-  expect(
-    (
-      await request(alice.cookie, path(a2, `notes/${note.id}`), 'PATCH', {
-        title: 'No',
-        text: 'No',
-      })
-    ).status,
-  ).toBe(404);
-  expect((await request(alice.cookie, path(a2, 'notes'))).data).toHaveLength(0);
   const workflow = (
     await request(alice.cookie, path(a, 'workflows'), 'POST', {
       name: 'Private flow',
@@ -203,7 +185,7 @@ it('isolates known resource IDs even between one owner’s workspaces', async ()
   );
 });
 it('requires a workspace at the database boundary and enforces composite foreign keys', async () => {
-  await expect(db.note.findMany()).rejects.toThrow('workspace');
+  await expect(db.workflow.findMany()).rejects.toThrow('workspace');
   const workflow = await db.withWorkspace(a.id, () =>
     db.workflow.create({ data: { name: 'Constraint fixture', draft: templates[0]!.definition } }),
   );
@@ -215,16 +197,17 @@ it('rejects foreign connections in validation and nested list bodies', async () 
   const foreign = (
     await request(bob.cookie, path(b, 'connections'), 'POST', {
       name: 'Bob bearer',
-      kind: 'http',
+      kind: 'telegram',
       secret: { token: 'a-synthetic-token' },
     })
   ).data;
   const graph = structuredClone(templates.find((t) => t.id === 'csv-classify')!.definition);
   const loop = graph.nodes.find((n) => n.type === 'logic.foreach')!;
   const body: any = loop.config.body;
-  const action = createNode('http.request', 'foreign-http');
+  const action = createNode('telegram.send', 'foreign-message');
   action.config = { ...action.config, connectionId: foreign.id };
-  action.inputs = { url: constant('https://example.com') };
+  action.config.chatId = 'synthetic-chat';
+  action.inputs = { text: constant('Synthetic fixture.') };
   body.nodes.push(action);
   body.edges.push({
     id: 'foreign-edge',
@@ -267,7 +250,7 @@ it('worker jobs reconstruct ownership and refuse forged workspace payloads', asy
   expect(task.workspaceId).toBe(a.id);
 });
 it('uses separate managed folders and rejects traversal', async () => {
-  const { WorkspaceFiles } = await import('../apps/backend/dist/storage.js');
+  const { WorkspaceFiles } = await import('../apps/backend/dist/infrastructure/storage.js');
   const files = new WorkspaceFiles(db);
   await db.withWorkspace(a.id, () => files.write('same.txt', 'Alice file', true));
   await db.withWorkspace(b.id, () => files.write('same.txt', 'Bob file', true));
@@ -420,7 +403,7 @@ it('changes a password atomically, replacing sessions and rejecting the old pass
 it('workspace backup excludes account state and restores with fresh identities', async () => {
   const source = await request(alice.cookie, path(a, 'backup'), 'POST', { passphrase: passwords });
   expect(source.status).toBe(201);
-  const { openBackup } = await import('../apps/backend/dist/backups.js');
+  const { openBackup } = await import('../apps/backend/dist/infrastructure/backups.js');
   const payload = openBackup(source.data, passwords);
   expect(payload.tables.user).toBeUndefined();
   expect(payload.tables.session).toBeUndefined();
@@ -431,9 +414,9 @@ it('workspace backup excludes account state and restores with fresh identities',
   });
   expect(restored.status).toBe(201);
   expect(restored.data.workspaceId).not.toBe(a.id);
-  expect((await request(bob.cookie, `workspaces/${restored.data.workspaceId}/notes`)).status).toBe(
-    404,
-  );
+  expect(
+    (await request(bob.cookie, `workspaces/${restored.data.workspaceId}/workflows`)).status,
+  ).toBe(404);
 });
 it('permanent deletion requires a password and removes only managed data', async () => {
   const temporary = (await request(alice.cookie, 'workspaces', 'POST', { name: 'Purge fixture' }))
@@ -464,7 +447,7 @@ it('purges expired trash and preserves active workspaces', async () => {
 });
 
 it('reconstructs missing dispatches independently for two workspaces', async () => {
-  const { ExecutionEngine } = await import('../apps/backend/dist/engine.js');
+  const { ExecutionEngine } = await import('../apps/backend/dist/workflows/engine.js');
   const recovered = new ExecutionEngine(db, {} as any);
   for (const workspace of [a, a2]) {
     await db.withWorkspace(workspace.id, async () => {
@@ -555,11 +538,15 @@ it('shares only the selected workspace and enforces owner/editor/viewer permissi
   expect((await request(bob.cookie, 'workspaces')).data.find((w: any) => w.id === a.id).role).toBe(
     'viewer',
   );
-  expect((await request(bob.cookie, path(a, 'notes'))).status).toBe(200);
-  expect((await request(bob.cookie, path(a2, 'notes'))).status).toBe(404);
+  expect((await request(bob.cookie, path(a, 'workflows'))).status).toBe(200);
+  expect((await request(bob.cookie, path(a2, 'workflows'))).status).toBe(404);
   expect(
-    (await request(bob.cookie, path(a, 'notes'), 'POST', { title: 'Forbidden', text: 'test' }))
-      .status,
+    (
+      await request(bob.cookie, path(a, 'workflows'), 'POST', {
+        name: 'Forbidden',
+        definition: templates[0]!.definition,
+      })
+    ).status,
   ).toBe(403);
   expect(
     (
@@ -567,7 +554,7 @@ it('shares only the selected workspace and enforces owner/editor/viewer permissi
         description: 'Summarize my input',
       })
     ).status,
-  ).toBe(403);
+  ).toBe(404);
   expect(
     (await request(bob.cookie, path(a, 'backup'), 'POST', { passphrase: passwords })).status,
   ).toBe(403);
@@ -576,15 +563,15 @@ it('shares only the selected workspace and enforces owner/editor/viewer permissi
   await request(alice.cookie, `workspaces/${a.id}/members/${bob.id}`, 'PATCH', { role: 'editor' });
   expect(
     (
-      await request(bob.cookie, path(a, 'notes'), 'POST', {
-        title: 'Shared editor note',
-        text: 'Allowed',
+      await request(bob.cookie, path(a, 'workflows'), 'POST', {
+        name: 'Shared editor workflow',
+        definition: templates[0]!.definition,
       })
     ).status,
   ).toBe(201);
   const connection = await request(bob.cookie, path(a, 'connections'), 'POST', {
     name: 'Shared credential fixture',
-    kind: 'http',
+    kind: 'telegram',
     secret: { token: 'never-return-this-secret' },
   });
   expect(connection.status).toBe(201);
@@ -615,7 +602,7 @@ it('shares only the selected workspace and enforces owner/editor/viewer permissi
     await db.workspaceMember.count({ where: { workspaceId: restored.data.workspaceId } }),
   ).toBe(0);
   await request(alice.cookie, `workspaces/${a.id}/members/${bob.id}`, 'DELETE');
-  expect((await request(bob.cookie, path(a, 'notes'))).status).toBe(404);
+  expect((await request(bob.cookie, path(a, 'workflows'))).status).toBe(404);
 });
 it('revalidates memberships during database writes and live streams', async () => {
   await request(alice.cookie, `workspaces/${a.id}/members`, 'POST', {
@@ -623,9 +610,13 @@ it('revalidates memberships during database writes and live streams', async () =
     role: 'viewer',
   });
   await expect(
-    db.withWorkspace(a.id, () => db.note.create({ data: { title: 'Bypass', text: 'No' } }), {
-      userId: bob.id,
-    }),
+    db.withWorkspace(
+      a.id,
+      () => db.workflow.create({ data: { name: 'Bypass', draft: templates[0]!.definition } }),
+      {
+        userId: bob.id,
+      },
+    ),
   ).rejects.toThrow('editor');
   const workflow = await db.withWorkspace(a.id, () => db.workflow.findFirstOrThrow());
   const run = await db.withWorkspace(a.id, () => engine.createRun(workflow.id, {}, true));
@@ -645,8 +636,8 @@ it('revalidates memberships during database writes and live streams', async () =
   ]);
   expect(closed).toBe(true);
 });
-it('validates private cloud AI and foreign AI connection references before execution', async () => {
-  const { encrypt } = await import('../apps/backend/dist/security.js');
+it('validates AI connections and rejects foreign workspace references', async () => {
+  const { encrypt } = await import('../apps/backend/dist/infrastructure/security.js');
   const connection = await db.withWorkspace(a.id, () =>
     db.connection.create({
       data: {
@@ -661,23 +652,16 @@ it('validates private cloud AI and foreign AI connection references before execu
   graph.settings.ai = {
     provider: 'gemini',
     connectionId: connection.id,
-    model: 'gemini-2.5-flash',
-    dataPolicy: 'private',
+    model: 'gemini-3.5-flash-lite',
   } as any;
-  expect(
-    (await db.withWorkspace(a.id, () => engine.validate(graph))).some((i: any) =>
-      i.message.includes('public/demo'),
-    ),
-  ).toBe(true);
-  graph.settings.ai.dataPolicy = 'public-demo';
   expect(await db.withWorkspace(a.id, () => engine.validate(graph))).toEqual([]);
   expect(
     (await db.withWorkspace(b.id, () => engine.validate(graph))).some((i: any) => i.message),
   ).toBe(true);
 });
 it('never exports installation OAuth secrets through a self-registered workspace', async () => {
-  const { encrypt, decrypt } = await import('../apps/backend/dist/security.js');
-  const { openBackup } = await import('../apps/backend/dist/backups.js');
+  const { encrypt, decrypt } = await import('../apps/backend/dist/infrastructure/security.js');
+  const { openBackup } = await import('../apps/backend/dist/infrastructure/backups.js');
   const user = await invite(`${prefix}_oauth`),
     space = (await request(user.cookie, 'workspaces')).data[0];
   const existing = await db.appCredential.findUnique({ where: { provider: 'google' } });
@@ -725,7 +709,7 @@ it('never exports installation OAuth secrets through a self-registered workspace
   }
 });
 it('shows app connection status only for authorized app selections', async () => {
-  const { encrypt } = await import('../apps/backend/dist/security.js');
+  const { encrypt } = await import('../apps/backend/dist/infrastructure/security.js');
   await db.withWorkspace(a.id, () =>
     db.connection.create({
       data: {
@@ -771,8 +755,8 @@ it('keeps schedule timezones independent across workflows', async () => {
 });
 
 it('disconnects a single app across nested workflows and workers, preserves other apps, and reconnects without resuming automation', async () => {
-  const { encrypt, decrypt } = await import('../apps/backend/dist/security.js');
-  const { Connections } = await import('../apps/backend/dist/connections.js');
+  const { encrypt, decrypt } = await import('../apps/backend/dist/infrastructure/security.js');
+  const { Connections } = await import('../apps/backend/dist/connections/connections.js');
   const { vi } = await import('vitest');
   const user = await invite(`${prefix}_disconnect`);
   const space = (await request(user.cookie, 'workspaces')).data[0];
@@ -979,7 +963,7 @@ it('disconnects a single app across nested workflows and workers, preserves othe
   expect((await request(user.cookie, path(space, 'workflows'))).data).toHaveLength(4);
 });
 it('pauses inherited AI workflows when their single-provider connection is disconnected from its app card', async () => {
-  const { encrypt } = await import('../apps/backend/dist/security.js');
+  const { encrypt } = await import('../apps/backend/dist/infrastructure/security.js');
   const user = await invite(`${prefix}_disconnect_ai`),
     space = (await request(user.cookie, 'workspaces')).data[0];
   const connection = await db.withWorkspace(space.id, () =>
@@ -996,8 +980,7 @@ it('pauses inherited AI workflows when their single-provider connection is disco
   graph.settings.ai = {
     provider: 'gemini',
     connectionId: connection.id,
-    model: 'gemini-2.5-flash',
-    dataPolicy: 'public-demo',
+    model: 'gemini-3.5-flash-lite',
   };
   const workflow = (
     await request(user.cookie, path(space, 'workflows'), 'POST', {
@@ -1024,4 +1007,18 @@ it('pauses inherited AI workflows when their single-provider connection is disco
     false,
   );
   expect((await request(user.cookie, path(space, `runs/${run.id}`))).data.status).toBe('cancelled');
+});
+
+it('trashes a workflow, cancels pending runs, and restores it switched off',async()=>{
+ const user=await invite(`${prefix}_trash`),space=(await request(user.cookie,'workspaces')).data[0];
+ const graph={...templates[0]!.definition,nodes:[createNode('trigger.manual','start')],edges:[]};
+ const created=await request(user.cookie,path(space,'workflows'),'POST',{name:'Trash lifecycle',definition:graph});
+ const id=created.data.id;
+ const run=await db.withWorkspace(space.id,()=>engine.createRun(id,{}));
+ expect((await request(user.cookie,path(space,`workflows/${id}/trash`),'POST')).status).toBe(201);
+ expect((await request(user.cookie,path(space,'workflows'))).data.some((w:any)=>w.id===id)).toBe(false);
+ expect((await request(user.cookie,path(space,'workflows?trash=true'))).data.some((w:any)=>w.id===id)).toBe(true);
+ expect((await db.withWorkspace(space.id,()=>db.run.findUniqueOrThrow({where:{id:run.id}}))).status).toBe('cancelled');
+ expect((await request(user.cookie,path(space,`workflows/${id}/restore`),'POST')).status).toBe(201);
+ expect((await request(user.cookie,path(space,`workflows/${id}`))).data.enabled).toBe(false);
 });
