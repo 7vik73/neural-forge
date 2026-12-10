@@ -10,6 +10,8 @@ import { ExecutionEngine, lockRun } from './engine.js';
 import { gmailQuery, matchesEmail, selectedGmailAccounts } from './email-trigger.js';
 import { Operations, gmailMessage } from './operations.js';
 
+import { initialOutlookCheckpoint, readOutlookPage } from './outlook-trigger.js';
+
 type Incoming = { key: string; input: JsonObject };
 @Injectable()
 export class Polling {
@@ -84,6 +86,10 @@ export class Polling {
         ].includes(trigger.type)
       )
         continue;
+      if (trigger.type === 'trigger.outlook') {
+        await this.outlookWorkflow(workflow.id, version.id, trigger);
+        continue;
+      }
       if (trigger.type === 'trigger.gmail') {
         await this.gmailWorkflow(workflow.id, version.id, trigger);
         continue;
@@ -133,6 +139,102 @@ export class Polling {
           .catch(() => {});
       }
     }
+  }
+  private async outlookWorkflow(workflowId: string, versionId: string, trigger: WorkflowNode) {
+    const connectionId = String(trigger.config.connectionId);
+    let before: JsonObject | undefined;
+    try {
+      before = await this.db.$transaction(async (tx) => {
+        await lockRun(tx, workflowId);
+        const current = await tx.workflow.findUniqueOrThrow({ where: { id: workflowId } });
+        if (!current.enabled || current.deletedAt || current.publishedId !== versionId)
+          return undefined;
+        const existing = await tx.checkpoint.findUnique({ where: { workflowId } });
+        const value = (existing?.value || {}) as JsonObject;
+        const accounts = (value.accounts || {}) as Record<string, JsonObject>;
+        if (accounts[connectionId]) return accounts[connectionId];
+        const state = value.delta ? value : initialOutlookCheckpoint(trigger);
+        await tx.checkpoint.upsert({
+          where: { workflowId },
+          create: { workflowId, value: json({ accounts: { ...accounts, [connectionId]: state } }) },
+          update: { value: json({ accounts: { ...accounts, [connectionId]: state } }) },
+        });
+        return state;
+      });
+      if (!before) return;
+      const result = await readOutlookPage(this.connections, trigger, before);
+      await this.db.$transaction(
+        async (tx) => {
+          await lockRun(tx, workflowId);
+          const current = await tx.workflow.findUniqueOrThrow({ where: { id: workflowId } });
+          if (!current.enabled || current.deletedAt || current.publishedId !== versionId) return;
+          const latest = await tx.checkpoint.findUnique({ where: { workflowId } });
+          const accounts = ((latest?.value as JsonObject)?.accounts || {}) as Record<
+            string,
+            JsonObject
+          >;
+          if (JSON.stringify(accounts[connectionId]) !== JSON.stringify(before)) return;
+          for (const incoming of result.events) {
+            await tx.triggerEvent.upsert({
+              where: {
+                workflowId_sourceId_eventId: {
+                  workflowId,
+                  sourceId: connectionId,
+                  eventId: incoming.key,
+                },
+              },
+              create: {
+                workflowId,
+                sourceId: connectionId,
+                eventId: incoming.key,
+                input: json(incoming.input),
+              },
+              update: {},
+            });
+          }
+          await tx.checkpoint.update({
+            where: { workflowId },
+            data: { value: json({ accounts: { ...accounts, [connectionId]: result.checkpoint } }) },
+          });
+        },
+        { timeout: 20_000 },
+      );
+    } catch (error) {
+      await this.db.$transaction(async (tx) => {
+        await lockRun(tx, workflowId);
+        const current = await tx.workflow.findUniqueOrThrow({ where: { id: workflowId } });
+        if (!current.enabled || current.deletedAt || current.publishedId !== versionId) return;
+        const latest = await tx.checkpoint.findUnique({ where: { workflowId } });
+        const accounts = ((latest?.value as JsonObject)?.accounts || {}) as Record<
+          string,
+          JsonObject
+        >;
+        if (before && JSON.stringify(accounts[connectionId]) !== JSON.stringify(before)) return;
+        await tx.checkpoint.upsert({
+          where: { workflowId },
+          create: {
+            workflowId,
+            value: json({
+              accounts: {
+                [connectionId]: { ...(before || {}), error: redact((error as Error).message) },
+              },
+            }),
+          },
+          update: {
+            value: json({
+              accounts: {
+                ...accounts,
+                [connectionId]: {
+                  ...accounts[connectionId],
+                  error: redact((error as Error).message),
+                },
+              },
+            }),
+          },
+        });
+      });
+    }
+    await this.admitEmail(workflowId, versionId, trigger, [connectionId], 'outlook');
   }
   // Each inbox progresses independently. A revoked Gmail account never blocks healthy inboxes.
   private async gmailWorkflow(workflowId: string, versionId: string, trigger: WorkflowNode) {
@@ -227,9 +329,15 @@ export class Polling {
           .catch(() => {});
       }
     }
-    await this.admitGmail(workflowId, versionId, trigger);
+    await this.admitEmail(workflowId, versionId, trigger, selectedGmailAccounts(trigger), 'gmail');
   }
-  private async admitGmail(workflowId: string, versionId: string, trigger: WorkflowNode) {
+  private async admitEmail(
+    workflowId: string,
+    versionId: string,
+    trigger: WorkflowNode,
+    sourceIds: string[],
+    provider: string,
+  ) {
     await this.db.$transaction(
       async (tx) => {
         await lockRun(tx, workflowId);
@@ -242,7 +350,7 @@ export class Polling {
         const slots = Math.min(20, Math.max(0, config.maxActiveRuns - active));
         if (!slots) return;
         const events = await tx.triggerEvent.findMany({
-          where: { workflowId, admitted: false, sourceId: { in: selectedGmailAccounts(trigger) } },
+          where: { workflowId, admitted: false, sourceId: { in: sourceIds } },
           orderBy: { createdAt: 'asc' },
           take: slots,
         });
@@ -252,7 +360,7 @@ export class Polling {
             event.input as JsonObject,
             false,
             true,
-            `gmail-${workflowId}-${event.sourceId}-${event.eventId}`,
+            `${provider}-${workflowId}-${event.sourceId}-${event.eventId}`,
             tx,
           );
           await tx.triggerEvent.update({
@@ -444,47 +552,8 @@ export class Polling {
         } while (pageToken);
         return { events, checkpoint: { initialized: true, syncToken, baseline } };
       }
-      case 'trigger.outlook': {
-        let path = String(
-            previous?.delta ??
-              'me/mailFolders/Inbox/messages/delta?$select=id,subject,from,body,receivedDateTime',
-          ),
-          delta = path,
-          count = 0;
-        const baseline = String(previous?.baseline ?? new Date().toISOString());
-        const graphPath = (url: string) => {
-          const parsed = new URL(url);
-          if (
-            parsed.origin !== 'https://graph.microsoft.com' ||
-            !parsed.pathname.startsWith('/v1.0/')
-          )
-            throw new Error('Microsoft returned an unsupported pagination URL.');
-          return parsed.pathname.slice('/v1.0/'.length) + parsed.search;
-        };
-        while (path) {
-          const result = await this.connections.microsoft(String(node.config.connectionId), path);
-          for (const m of result.value ?? []) {
-            count++;
-            if (initialized && !m['@removed'] && m.receivedDateTime > baseline)
-              events.push({
-                key: m.id,
-                input: {
-                  id: m.id,
-                  subject: m.subject ?? '',
-                  text: m.body?.content ?? '',
-                  from: m.from?.emailAddress?.address ?? '',
-                },
-              });
-          }
-          path = result['@odata.nextLink'] ? graphPath(result['@odata.nextLink']) : '';
-          if (result['@odata.deltaLink']) delta = graphPath(result['@odata.deltaLink']);
-          if (count > 1000)
-            throw new Error(
-              'More than 1,000 Outlook messages are pending. Choose a smaller mailbox.',
-            );
-        }
-        return { events, checkpoint: { initialized: true, delta, baseline } };
-      }
+      case 'trigger.outlook':
+        return readOutlookPage(this.connections, node, previous || initialOutlookCheckpoint(node));
       case 'trigger.gmail': {
         const gmail = google.gmail({
           version: 'v1',

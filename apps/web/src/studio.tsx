@@ -1,11 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import {
-  AccountView,
-  AuthView as Setup,
-  WorkspaceManager,
-  MembersView,
-} from './accounts-view';
+import { AccountView, AuthView as Setup, WorkspaceManager, MembersView } from './accounts-view';
 import {
   api,
   emptyGraph,
@@ -93,7 +88,9 @@ export function Studio() {
               window.location.replace('/');
               return;
             }
-            const joined = await post<{ workspaceId: string }>('auth/invites/accept', { token: inviteToken });
+            const joined = await post<{ workspaceId: string }>('auth/invites/accept', {
+              token: inviteToken,
+            });
             window.location.replace(`/w/${joined.workspaceId}?view=members`);
             return;
           } catch (e) {
@@ -207,12 +204,200 @@ export function Studio() {
       setError((e as Error).message);
     }
   }
-  const templateNode = (type: string, id: string, label: string): WorkflowNode => ({ id, type, version: 1, label, inputs: {}, config: {} });
+  const templateNode = (type: string, id: string, label: string): WorkflowNode => ({
+    id,
+    type,
+    version: 1,
+    label,
+    inputs: {},
+    config: {},
+  });
   const templates: { name: string; description: string; definition: WorkflowDefinition }[] = [
-    { name: 'Summarize a new email', description: 'Start with an email trigger and an AI summary.', definition: { ...emptyGraph(), nodes: [templateNode('trigger.gmail', 'trigger', 'New email received'), templateNode('ai.summarize', 'summary', 'Summarize with AI')], edges: [{ id: 'template-1', source: 'trigger', target: 'summary', sourcePort: 'out', targetPort: 'in' }] } },
-    { name: 'Send a message when I run it', description: 'A simple manual workflow ready for a message action.', definition: { ...emptyGraph(), nodes: [templateNode('trigger.manual', 'trigger', 'Start when I click Run'), templateNode('slack.send', 'send', 'Send a Slack message')], edges: [{ id: 'template-2', source: 'trigger', target: 'send', sourcePort: 'out', targetPort: 'in' }] } },
-    { name: 'Review new calendar events', description: 'List upcoming events and summarize them with AI.', definition: { ...emptyGraph(), nodes: [templateNode('trigger.manual', 'trigger', 'Start when I click Run'), templateNode('calendar.list', 'events', 'List calendar events'), templateNode('ai.summarize', 'summary', 'Summarize with AI')], edges: [{ id: 'template-3a', source: 'trigger', target: 'events', sourcePort: 'out', targetPort: 'in' }, { id: 'template-3b', source: 'events', target: 'summary', sourcePort: 'out', targetPort: 'in' }] } },
-    { name: 'Draft a helpful message', description: 'A starter workflow for preparing repeatable text with AI.', definition: { ...emptyGraph(), nodes: [templateNode('trigger.manual', 'trigger', 'Start when I click Run'), templateNode('ai.generate', 'draft', 'Write text with AI')], edges: [{ id: 'template-4', source: 'trigger', target: 'draft', sourcePort: 'out', targetPort: 'in' }] } },
+    {
+      name: 'Read selected Outlook emails',
+      description:
+        'Choose an Outlook account and up to 50 existing emails. Starts manually and stays off until enabled.',
+      definition: {
+        ...emptyGraph(),
+        nodes: [
+          templateNode('trigger.manual', 'trigger', 'Start when I click Run'),
+          {
+            ...templateNode('outlook.read', 'emails', 'Read selected Outlook emails'),
+            config: { emailMode: 'existing' },
+          },
+        ],
+        edges: [
+          {
+            id: 'read-emails',
+            source: 'trigger',
+            target: 'emails',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+        ],
+      },
+    },
+    {
+      name: 'Summarize incoming Outlook emails',
+      description:
+        'Choose an Outlook account and AI model. First handles the last 7 days, then new emails after you turn it on.',
+      definition: {
+        ...emptyGraph(),
+        nodes: [
+          {
+            ...templateNode('trigger.outlook', 'trigger', 'New Outlook email'),
+            config: { initialHistory: 'last7' },
+          },
+          {
+            ...templateNode('ai.summarize', 'summary', 'Summarize email'),
+            inputs: {
+              text: { kind: 'reference', nodeId: 'trigger', path: 'text', format: 'none' },
+            },
+          },
+        ],
+        edges: [
+          {
+            id: 'outlook-summary',
+            source: 'trigger',
+            target: 'summary',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+        ],
+      },
+    },
+    {
+      name: 'Send Outlook email summaries',
+      description:
+        'Configure the source Outlook account, AI model, sending account and recipient. Test simulates delivery. Turn on performs real sends, including the chosen history period.',
+      definition: {
+        ...emptyGraph(),
+        nodes: [
+          {
+            ...templateNode('trigger.outlook', 'trigger', 'New Outlook email'),
+            config: { initialHistory: 'last7' },
+          },
+          {
+            ...templateNode('ai.summarize', 'summary', 'Summarize email'),
+            inputs: {
+              text: { kind: 'reference', nodeId: 'trigger', path: 'text', format: 'none' },
+            },
+          },
+          {
+            ...templateNode('outlook.send', 'send', 'Send summary with Outlook'),
+            inputs: {
+              subject: { kind: 'reference', nodeId: 'trigger', path: 'subject', format: 'none' },
+              text: { kind: 'reference', nodeId: 'summary', path: 'text', format: 'none' },
+            },
+          },
+        ],
+        edges: [
+          {
+            id: 'summary-input',
+            source: 'trigger',
+            target: 'summary',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+          {
+            id: 'summary-send',
+            source: 'summary',
+            target: 'send',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+        ],
+      },
+    },
+
+    {
+      name: 'Summarize a new email',
+      description: 'Start with an email trigger and an AI summary.',
+      definition: {
+        ...emptyGraph(),
+        nodes: [
+          templateNode('trigger.gmail', 'trigger', 'New email received'),
+          templateNode('ai.summarize', 'summary', 'Summarize with AI'),
+        ],
+        edges: [
+          {
+            id: 'template-1',
+            source: 'trigger',
+            target: 'summary',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+        ],
+      },
+    },
+    {
+      name: 'Send a message when I run it',
+      description: 'A simple manual workflow ready for a message action.',
+      definition: {
+        ...emptyGraph(),
+        nodes: [
+          templateNode('trigger.manual', 'trigger', 'Start when I click Run'),
+          templateNode('slack.send', 'send', 'Send a Slack message'),
+        ],
+        edges: [
+          {
+            id: 'template-2',
+            source: 'trigger',
+            target: 'send',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+        ],
+      },
+    },
+    {
+      name: 'Review new calendar events',
+      description: 'List upcoming events and summarize them with AI.',
+      definition: {
+        ...emptyGraph(),
+        nodes: [
+          templateNode('trigger.manual', 'trigger', 'Start when I click Run'),
+          templateNode('calendar.list', 'events', 'List calendar events'),
+          templateNode('ai.summarize', 'summary', 'Summarize with AI'),
+        ],
+        edges: [
+          {
+            id: 'template-3a',
+            source: 'trigger',
+            target: 'events',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+          {
+            id: 'template-3b',
+            source: 'events',
+            target: 'summary',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+        ],
+      },
+    },
+    {
+      name: 'Draft a helpful message',
+      description: 'A starter workflow for preparing repeatable text with AI.',
+      definition: {
+        ...emptyGraph(),
+        nodes: [
+          templateNode('trigger.manual', 'trigger', 'Start when I click Run'),
+          templateNode('ai.generate', 'draft', 'Write text with AI'),
+        ],
+        edges: [
+          {
+            id: 'template-4',
+            source: 'trigger',
+            target: 'draft',
+            sourcePort: 'out',
+            targetPort: 'in',
+          },
+        ],
+      },
+    },
   ];
 
   async function trash(workflow: Workflow) {
@@ -267,22 +452,36 @@ export function Studio() {
               {v === 'runs' ? 'Activity' : v === 'workflows' ? 'Workflows' : 'Connections'}
             </button>
           ))}
-          <button aria-current={view === 'members' ? 'page' : undefined} onClick={() => navigate('members')}>
+          <button
+            aria-current={view === 'members' ? 'page' : undefined}
+            onClick={() => navigate('members')}
+          >
             Members
           </button>
-          <button aria-current={view === 'notes' ? 'page' : undefined} onClick={() => navigate('notes')}>
+          <button
+            aria-current={view === 'notes' ? 'page' : undefined}
+            onClick={() => navigate('notes')}
+          >
             Notes
           </button>
-          <button aria-current={view === 'templates' ? 'page' : undefined} onClick={() => navigate('templates')}>
+          <button
+            aria-current={view === 'templates' ? 'page' : undefined}
+            onClick={() => navigate('templates')}
+          >
             Templates
           </button>
-          <button aria-current={view === 'settings' ? 'page' : undefined} onClick={() => navigate('settings')}>
+          <button
+            aria-current={view === 'settings' ? 'page' : undefined}
+            onClick={() => navigate('settings')}
+          >
             Workspace settings
           </button>
         </nav>
         <details className="workspace-menu profile-menu">
           <summary aria-label="Open profile menu">
-            <span className="profile-avatar">{(account?.displayName || account?.username || 'U').slice(0, 1).toUpperCase()}</span>
+            <span className="profile-avatar">
+              {(account?.displayName || account?.username || 'U').slice(0, 1).toUpperCase()}
+            </span>
           </summary>
           <div className="simple-stack">
             <button className="text-button" onClick={() => navigate('settings')}>
@@ -422,8 +621,31 @@ export function Studio() {
             {view === 'notes' && <NotesView canEdit={canEdit} />}
             {view === 'templates' && (
               <div className="simple-stack">
-                <div className="page-heading"><div><h1>Templates</h1><p>Start quickly with a ready-made workflow, then edit the steps for your needs.</p></div></div>
-                <section className="template-gallery settings-card"><div className="template-grid">{templates.map((template) => <article className="template-card" key={template.name}><h2>{template.name}</h2><p>{template.description}</p><button className="button secondary" disabled={!canEdit} onClick={() => void create(template.definition, template.name)}>Use template</button></article>)}</div></section>
+                <div className="page-heading">
+                  <div>
+                    <h1>Templates</h1>
+                    <p>
+                      Start quickly with a ready-made workflow, then edit the steps for your needs.
+                    </p>
+                  </div>
+                </div>
+                <section className="template-gallery settings-card">
+                  <div className="template-grid">
+                    {templates.map((template) => (
+                      <article className="template-card" key={template.name}>
+                        <h2>{template.name}</h2>
+                        <p>{template.description}</p>
+                        <button
+                          className="button secondary"
+                          disabled={!canEdit}
+                          onClick={() => void create(template.definition, template.name)}
+                        >
+                          Use template
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                </section>
               </div>
             )}
             {view === 'settings' &&

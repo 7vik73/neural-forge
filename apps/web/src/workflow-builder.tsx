@@ -17,6 +17,7 @@ import { OperationPicker } from './features/workflows/operation-picker';
 import { ScheduleSetup } from './features/workflows/schedule-setup';
 import { EmailSetup } from './features/workflows/email-setup';
 import { GmailSearchSetup } from './features/workflows/gmail-search-setup';
+import { EmailPicker } from './features/workflows/email-picker';
 import { OutlookSearchSetup } from './features/workflows/outlook-search-setup';
 import { FieldControl } from './features/workflows/field-control';
 import { DataValues, InlineRun, StepRunData } from './features/workflows/inline-run';
@@ -166,26 +167,32 @@ export function Builder({
   const graph = workflow.draft,
     node = graph.nodes.find((n) => n.id === selected),
     definition = catalog.find((n) => n.type === node?.type),
-    optionalFields = definition?.fields.filter(
-      (f) =>
-        f.advanced &&
-        ![
-          'connectionId',
-          'connectionIds',
-          'model',
-          'timezone',
-          'filterMode',
-          'from',
-          'to',
-          'subject',
-          'bodyContains',
-          'label',
-          'query',
-          'hasAttachment',
-        ].includes(f.key),
-    ) ?? [],
+    optionalFields =
+      definition?.fields.filter(
+        (f) =>
+          f.advanced &&
+          ![
+            'connectionId',
+            'connectionIds',
+            'model',
+            'timezone',
+            'filterMode',
+            'from',
+            'to',
+            'subject',
+            'bodyContains',
+            'label',
+            'query',
+            'hasAttachment',
+            ...(['gmail.read', 'outlook.read', 'gmail.label'].includes(node?.type || '')
+              ? ['id', 'ids', 'selectedEmails', 'emailMode']
+              : []),
+          ].includes(f.key),
+      ) ?? [],
     trigger = graph.nodes.find((n) => n.type.startsWith('trigger.'));
-  const branching = graph.nodes.some((n) => ['logic.condition', 'logic.split', 'logic.join'].includes(n.type));
+  const branching = graph.nodes.some((n) =>
+    ['logic.condition', 'logic.split', 'logic.join'].includes(n.type),
+  );
   function change(next: WorkflowDefinition) {
     if (readOnly) return;
     next = {
@@ -286,7 +293,9 @@ export function Builder({
     const incoming = graph.edges.filter((e) => e.target === node.id),
       outgoing = graph.edges.filter((e) => e.source === node.id);
     if (incoming.length > 1 || outgoing.length > 1) {
-      setError('This branching step cannot be removed from the simple editor because another step depends on its branches.');
+      setError(
+        'This branching step cannot be removed from the simple editor because another step depends on its branches.',
+      );
       return;
     }
     change({
@@ -393,10 +402,12 @@ export function Builder({
     setError('');
     try {
       let runInput = input;
-      if (trigger?.type === 'trigger.gmail' && !runInput.id) {
+      if (['trigger.gmail', 'trigger.outlook'].includes(trigger?.type || '') && !runInput.id) {
         const loaded = await sample();
         if (!loaded?.id)
-          throw new Error('No matching sample email was found. Adjust the inbox or filters and try again.');
+          throw new Error(
+            'No matching sample email was found. Adjust the inbox or filters and try again.',
+          );
         runInput = loaded;
       }
       if (!(await check())) return;
@@ -475,8 +486,8 @@ export function Builder({
           <span className={`workflow-state ${workflow.enabled ? 'is-on' : 'is-off'}`} role="status">
             Automatic triggers: {workflow.enabled ? 'On' : 'Off'}
           </span>
-          {!readOnly && (
-            workflow.enabled ? (
+          {!readOnly &&
+            (workflow.enabled ? (
               <button
                 className="button secondary"
                 disabled={busy}
@@ -492,11 +503,14 @@ export function Builder({
                 Turn off
               </button>
             ) : (
-              <button className="button secondary" disabled={busy} onClick={() => setConfirm('enable')}>
+              <button
+                className="button secondary"
+                disabled={busy}
+                onClick={() => setConfirm('enable')}
+              >
                 Turn on automatic triggers
               </button>
-            )
-          )}
+            ))}
           <button
             className="button secondary"
             disabled={busy || readOnly}
@@ -693,7 +707,7 @@ export function Builder({
               {tab === 'data' ? (
                 <>
                   <p>Trigger samples and step results show the values available to later steps.</p>
-                  {node.type === 'trigger.gmail' && (
+                  {['trigger.gmail', 'trigger.outlook'].includes(node.type) && (
                     <button
                       className="button secondary"
                       disabled={busy || readOnly}
@@ -728,8 +742,12 @@ export function Builder({
                   ) : node.type === 'trigger.manual' ? (
                     <p>Click Run now to start this workflow. Add actions below.</p>
                   ) : null}
-                  {node.type === 'gmail.search' && <GmailSearchSetup node={node} onChange={update} />}
-                  {node.type === 'outlook.search' && <OutlookSearchSetup node={node} onChange={update} />}
+                  {node.type === 'gmail.search' && (
+                    <GmailSearchSetup node={node} onChange={update} />
+                  )}
+                  {node.type === 'outlook.search' && (
+                    <OutlookSearchSetup node={node} onChange={update} />
+                  )}
                   {node.type === 'trigger.schedule' && (
                     <>
                       <ScheduleSetup
@@ -774,7 +792,20 @@ export function Builder({
                       </details>
                     </>
                   )}
-                  {node.type !== 'trigger.gmail' && node.type !== 'gmail.search' && node.type !== 'outlook.search' &&
+                  {['gmail.read', 'outlook.read', 'gmail.label'].includes(node.type) && (
+                    <EmailPicker
+                      node={node}
+                      graph={graph}
+                      catalog={catalog}
+                      connections={connections}
+                      onChange={update}
+                      onConnect={setConnectApp}
+                    />
+                  )}
+                  {node.type !== 'trigger.gmail' &&
+                    node.type !== 'gmail.search' &&
+                    node.type !== 'outlook.search' &&
+                    !['gmail.read', 'outlook.read', 'gmail.label'].includes(node.type) &&
                     definition.fields
                       .filter(
                         (f) =>
@@ -794,7 +825,7 @@ export function Builder({
                           onConnect={setConnectApp}
                         />
                       ))}
-                  {node.type === 'trigger.gmail' && (
+                  {['trigger.gmail', 'trigger.outlook'].includes(node.type) && (
                     <button className="button secondary" onClick={() => void sample()}>
                       Get sample email
                     </button>
@@ -819,10 +850,10 @@ export function Builder({
                       <DataValues value={input} />
                     </>
                   )}
-                  {(optionalFields.length > 0 || node.type === 'trigger.schedule') && <details>
-                    <summary>Optional settings</summary>
-                    {optionalFields
-                      .map((field) => (
+                  {(optionalFields.length > 0 || node.type === 'trigger.schedule') && (
+                    <details>
+                      <summary>Optional settings</summary>
+                      {optionalFields.map((field) => (
                         <FieldControl
                           key={node.id + field.key}
                           field={field}
@@ -834,18 +865,19 @@ export function Builder({
                           onConnect={setConnectApp}
                         />
                       ))}
-                    {node.type === 'trigger.schedule' && (
-                      <label>
-                        Custom schedule (cron)
-                        <input
-                          value={String(node.config.cron || '')}
-                          onChange={(e) =>
-                            update({ ...node, config: { ...node.config, cron: e.target.value } })
-                          }
-                        />
-                      </label>
-                    )}
-                  </details>}
+                      {node.type === 'trigger.schedule' && (
+                        <label>
+                          Custom schedule (cron)
+                          <input
+                            value={String(node.config.cron || '')}
+                            onChange={(e) =>
+                              update({ ...node, config: { ...node.config, cron: e.target.value } })
+                            }
+                          />
+                        </label>
+                      )}
+                    </details>
+                  )}
                   <button
                     className="button primary"
                     onClick={() => {
@@ -904,11 +936,17 @@ export function Builder({
                   onChange={(e) => setInput({ ...input, text: e.target.value })}
                 />
               </label>
-              {trigger?.type === 'trigger.gmail' && !input.id && (
-                <p className="muted">Run now will automatically load the newest matching sample email.</p>
+              {['trigger.gmail', 'trigger.outlook'].includes(trigger?.type || '') && !input.id && (
+                <p className="muted">
+                  Run now will automatically load the newest matching sample email.
+                </p>
               )}
               {trigger && !readOnly && workflow.enabled && (
-                <button className="button primary" disabled={busy} onClick={() => setConfirm('enable')}>
+                <button
+                  className="button primary"
+                  disabled={busy}
+                  onClick={() => setConfirm('enable')}
+                >
                   Apply changes
                 </button>
               )}
@@ -953,7 +991,9 @@ export function Builder({
           title={confirm === 'enable' ? 'Activate automatic workflow?' : 'Run real actions now?'}
           subtitle={
             confirm === 'enable'
-              ? 'Future matching events will run this workflow automatically.'
+              ? trigger?.type === 'trigger.outlook' && trigger.config.initialHistory === 'last7'
+                ? 'On first activation, emails from the last 7 days and future matching emails can run real actions.'
+                : 'Future matching events will run this workflow automatically.'
               : 'This may send email or messages using your selected service connections.'
           }
           onClose={() => setConfirm(undefined)}
@@ -961,7 +1001,9 @@ export function Builder({
           <div className="simple-stack">
             <p>
               {confirm === 'enable'
-                ? 'Keep this computer awake and the automation services running. New events only; historical emails are not replayed.'
+                ? trigger?.type === 'trigger.outlook' && trigger.config.initialHistory === 'last7'
+                  ? 'On first activation for this Outlook account, process Inbox emails from the last 7 days, then watch for new emails. Existing progress is preserved when applying edits or re-enabling. Keep this computer awake and the services running.'
+                  : 'Keep this computer awake and the automation services running. New events only; historical emails are not replayed.'
                 : 'Check the recipients and destinations in each step before continuing.'}
             </p>
             <button

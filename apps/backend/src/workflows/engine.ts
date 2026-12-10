@@ -16,7 +16,9 @@ import { config } from '../config.js';
 import { currentWorkspace } from '../identity/scope.js';
 import { Database, dispatch, event, json, Prisma, type Tx } from '../infrastructure/database.js';
 import { digest, redact } from '../infrastructure/security.js';
+import { initialOutlookCheckpoint } from './outlook-trigger.js';
 import { selectedGmailAccounts, triggerIdentity } from './email-trigger.js';
+import { EmailBatchError } from './email-batch.js';
 import { Operations } from './operations.js';
 
 type ControlWork = {
@@ -119,10 +121,13 @@ export class ExecutionEngine {
       const nextTrigger = WorkflowSchema.parse(current.draft).nodes.find((n) =>
         n.type.startsWith('trigger.'),
       )!;
+      const preserveOutlook =
+        previousTrigger?.type === 'trigger.outlook' && nextTrigger.type === 'trigger.outlook';
       const keepCheckpoint =
-        current.enabled &&
-        !!previousTrigger &&
-        triggerIdentity(previousTrigger) === triggerIdentity(nextTrigger);
+        preserveOutlook ||
+        (current.enabled &&
+          !!previousTrigger &&
+          triggerIdentity(previousTrigger) === triggerIdentity(nextTrigger));
       const number = await tx.workflowVersion.count({ where: { workflowId: id } });
       const version = await tx.workflowVersion.create({
         data: { workflowId: id, number: number + 1, definition: json(current.draft) },
@@ -166,6 +171,20 @@ export class ExecutionEngine {
             },
           });
         }
+      }
+      if (nextTrigger.type === 'trigger.outlook') {
+        const checkpoint = await tx.checkpoint.findUnique({ where: { workflowId: id } });
+        const value = (checkpoint?.value || {}) as JsonObject;
+        const accounts = (value.accounts || {}) as Record<string, JsonObject>;
+        const connectionId = String(nextTrigger.config.connectionId);
+        if (value.delta && previousTrigger?.type === 'trigger.outlook')
+          accounts[String(previousTrigger.config.connectionId)] = value;
+        if (!accounts[connectionId]) accounts[connectionId] = initialOutlookCheckpoint(nextTrigger);
+        await tx.checkpoint.upsert({
+          where: { workflowId: id },
+          create: { workflowId: id, value: json({ accounts }) },
+          update: { value: json({ accounts }) },
+        });
       }
       return { ok: true, versionId: version.id, webhookToken: token };
     });
@@ -492,6 +511,7 @@ export class ExecutionEngine {
             status: unknown ? 'unknown' : retry ? 'waiting' : 'failed',
             reason: retry ? 'retry' : null,
             error: message,
+            ...(err instanceof EmailBatchError ? { output: json(err.result) } : {}),
             leaseUntil: null,
             wakeAt: retry
               ? new Date(

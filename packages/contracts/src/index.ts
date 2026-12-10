@@ -190,3 +190,5 @@ export const WorkspaceSettingsSchema = z.object({
   ai: AISettingsSchema.optional(),
 });
 export type WorkspaceSettings = z.infer<typeof WorkspaceSettingsSchema>;
+
+export * from './email.js';

@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import type { NodeDefinition, WorkflowDefinition, WorkflowNode } from '@forge/contracts';
 import type { Connection } from '../../lib';
+import { EmailPicker } from './email-picker';
 import { FieldControl } from './field-control';
 export function ListSetup({
   body,
@@ -36,8 +37,19 @@ export function ListSetup({
             </button>
           ))}
       </div>
+      {node && ['gmail.read', 'outlook.read', 'gmail.label'].includes(node.type) && (
+        <EmailPicker
+          node={node}
+          graph={body}
+          catalog={catalog}
+          connections={connections}
+          onChange={update}
+          onConnect={onConnect}
+        />
+      )}
       {node &&
         definition &&
+        !['gmail.read', 'outlook.read', 'gmail.label'].includes(node.type) &&
         definition.fields
           .filter((f) => !f.advanced && f.key !== 'body')
           .map((field) => (
@@ -73,6 +85,15 @@ export function ListSetup({
               ),
               inputs: {},
             };
+            if (['gmail.read', 'outlook.read', 'gmail.label'].includes(next.type)) {
+              next.config.emailMode = 'reference';
+              next.inputs.id = {
+                kind: 'reference',
+                nodeId: '$input',
+                path: 'item.id',
+                format: 'none',
+              };
+            }
             onChange({
               ...body,
               nodes: [...body.nodes, next],

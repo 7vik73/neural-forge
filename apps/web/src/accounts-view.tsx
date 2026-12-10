@@ -47,7 +47,7 @@ export function AuthView({
     setError('');
     try {
       await post(
-        `auth/${mode}`,
+        `auth/${mode === 'reset' ? 'recover' : mode}`,
         mode === 'reset'
           ? { token, password }
           : {

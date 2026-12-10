@@ -1,5 +1,6 @@
 import {
   WorkflowSchema,
+  EmailSummarySchema,
   type Binding,
   type ExecutionState,
   type Json,
@@ -193,6 +194,34 @@ export function validateWorkflow(
           field: field.key,
           message: `Choose a list for ${field.label.toLowerCase()}.`,
         });
+    }
+    if (['gmail.read', 'outlook.read', 'gmail.label'].includes(node.type)) {
+      if (
+        node.config.selectedEmails !== undefined &&
+        (!Array.isArray(node.config.selectedEmails) ||
+          node.config.selectedEmails.length > 50 ||
+          node.config.selectedEmails.some((v) => !EmailSummarySchema.safeParse(v).success))
+      )
+        issues.push({
+          nodeId: node.id,
+          field: 'selectedEmails',
+          message: 'Save at most 50 email summaries without message bodies.',
+        });
+      const ids = node.inputs.ids;
+      const single = node.inputs.id;
+      const bad = (message: string) => issues.push({ nodeId: node.id, field: 'ids', message });
+      if (!ids && !single) bad('Choose at least one email, or use an email from an earlier step.');
+      if (ids && single) bad('Choose one email source: selected emails or an earlier step.');
+      if (
+        ids?.kind === 'constant' &&
+        (!Array.isArray(ids.value) ||
+          ids.value.length < 1 ||
+          ids.value.length > 50 ||
+          ids.value.some((v) => typeof v !== 'string' || !v))
+      )
+        bad('Select between 1 and 50 emails.');
+      if (single?.kind === 'constant' && (typeof single.value !== 'string' || !single.value.trim()))
+        bad('Choose a valid email.');
     }
     if (
       node.type === 'logic.delay' &&

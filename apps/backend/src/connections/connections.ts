@@ -18,10 +18,12 @@ import {
   nodeApp,
 } from './connection-policy.js';
 import { providerFetch } from './transport.js';
+import { EmailMailbox } from './email-mailbox.js';
 
 @Injectable()
 export class Connections {
   readonly apps = new AppExecutors(this);
+  readonly mailbox = new EmailMailbox(this);
   constructor(@Inject(Database) private readonly db: Database) {}
   async list() {
     const records = await this.db.connection.findMany({ orderBy: { createdAt: 'asc' } });

@@ -58,6 +58,26 @@ export class ConnectionsController {
   ) {
     return this.lifecycle.reconnectApp(id, appId);
   }
+  @Get(':id/emails') @WorkspacePermission('editor') emails(
+    @Param('id') id: string,
+    @Query() query: unknown,
+  ) {
+    const data = z
+      .object({
+        provider: z.enum(['gmail', 'outlook']),
+        search: z.string().max(500).default(''),
+        cursor: z.string().max(20000).default(''),
+        all: z.enum(['true', 'false']).default('false'),
+      })
+      .parse(query);
+    return this.connections.mailbox.browse(
+      data.provider,
+      id,
+      data.search,
+      data.cursor,
+      data.all === 'true',
+    );
+  }
   @Get(':id/resources') @WorkspacePermission('editor') resources(
     @Param('id') id: string,
     @Query('kind') kind: string,

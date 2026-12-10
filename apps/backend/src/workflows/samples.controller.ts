@@ -19,6 +19,23 @@ export class SamplesController {
     await this.db.workflow.findUniqueOrThrow({ where: { id } });
     const { definition } = z.object({ definition: WorkflowSchema }).parse(body);
     const trigger = definition.nodes.find((n) => n.type.startsWith('trigger.'));
+    if (trigger?.type === 'trigger.outlook') {
+      const connectionId = String(trigger.config.connectionId || '');
+      const list = await this.connections.mailbox.browse('outlook', connectionId, '');
+      const samples = [];
+      for (const item of list.items.slice(0, 5))
+        samples.push(
+          await this.connections.apps.execute(
+            { ...trigger, type: 'outlook.read' },
+            { id: item.id },
+          ),
+        );
+      return {
+        samples,
+        errors: [],
+        notice: 'Read-only sample. No messages sent and no live checkpoints changed.',
+      };
+    }
     if (trigger?.type !== 'trigger.gmail')
       throw new Error(
         'Sample fetching is available for Gmail. Use manual sample input for this trigger.',

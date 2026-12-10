@@ -14,7 +14,7 @@ const outputNames: Record<string, string> = {
   account: 'Receiving email address',
   connectionId: 'Source connection',
   id: 'ID',
-  items: 'Items',
+  items: 'List of items / retrieved emails',
   data: 'Data',
   label: 'Category',
 };
@@ -47,10 +47,20 @@ export function FieldControl({
   const choices = graph.nodes
     .filter((n) => prior.has(n.id))
     .flatMap((n) =>
-      (catalog.find((d) => d.type === n.type)?.outputs || []).map((path) => ({
-        value: `${n.id}|${path}`,
-        label: `${n.label} → ${n.type.startsWith('ai.') && path === 'text' ? 'AI result' : outputNames[path] || path}`,
-      })),
+      (catalog.find((d) => d.type === n.type)?.outputs || [])
+        .filter(
+          (path) =>
+            !(
+              n.inputs.ids?.kind === 'constant' &&
+              Array.isArray(n.inputs.ids.value) &&
+              n.inputs.ids.value.length > 1 &&
+              ['gmail.read', 'outlook.read'].includes(n.type)
+            ) || ['items', 'outcomes'].includes(path),
+        )
+        .map((path) => ({
+          value: `${n.id}|${path}`,
+          label: `${n.label} → ${n.type.startsWith('ai.') && path === 'text' ? 'AI result' : outputNames[path] || path}`,
+        })),
     );
   const [resources, setResources] = useState<{ id: string; name: string }[]>([]),
     [error, setError] = useState(''),
@@ -107,11 +117,23 @@ export function FieldControl({
     ) : field.kind === 'select' ? (
       <select
         aria-label={field.label}
-        value={String(value ?? field.default ?? '')}
+        value={String(
+          value ??
+            (node.type === 'trigger.outlook' && field.key === 'initialHistory'
+              ? 'new'
+              : field.default) ??
+            '',
+        )}
         onChange={(e) => set(e.target.value)}
       >
         {field.options?.map((o) => (
-          <option key={o}>{o}</option>
+          <option key={o} value={o}>
+            {node.type === 'trigger.outlook' && field.key === 'initialHistory'
+              ? o === 'last7'
+                ? 'Last 7 days, then new emails'
+                : 'New emails only'
+              : o}
+          </option>
         ))}
       </select>
     ) : field.kind === 'connection' ? (
@@ -205,6 +227,7 @@ export function FieldControl({
             ))}
             <option value="$input|text">Text entered when running</option>
             <option value="$input|item">Current list item</option>
+            <option value="$input|item.text">Current email body in a list</option>
             <option value="$input|index">Current item number</option>
             <option value="$input|body">Webhook body</option>
           </select>

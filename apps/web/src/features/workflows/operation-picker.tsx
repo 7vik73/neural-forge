@@ -49,6 +49,22 @@ export function OperationPicker({
       clearTimeout(timer);
     };
   }, [kind, query, app]);
+  const categoryNames: Record<string, string> = {
+    gmail: 'Gmail',
+    outlook: 'Microsoft Outlook',
+    drive: 'Google Drive',
+    calendar: 'Google Calendar',
+    slack: 'Slack',
+    telegram: 'Telegram',
+    discord: 'Discord',
+    ai: 'AI',
+    logic: 'Flow control',
+    data: 'Data tools',
+    files: 'Workspace files',
+    core: 'Core triggers',
+  };
+  const allowed = (n: NodeDefinition) =>
+    advanced || (!['logic', 'data', 'files'].includes(n.app || '') && n.type !== 'trigger.webhook');
   const normalized = query.toLowerCase().trim();
   const aliases: Record<string, string[]> = {
     mail: ['email', 'outlook', 'gmail'],
@@ -58,10 +74,17 @@ export function OperationPicker({
   };
   const visibleItems = normalized
     ? catalog
-        .filter((n) => (n.operationKind === kind) && (app === 'all' || n.app === app))
+        .filter((n) => n.operationKind === kind && (app === 'all' || n.app === app))
         .filter((n) => {
-          const haystack = `${n.app || ''} ${n.label} ${n.description} ${(n.searchTerms || []).join(' ')}`.toLowerCase();
-          return normalized.split(/\s+/).every((token) => haystack.includes(token) || (aliases[token] || []).some((alias) => haystack.includes(alias)));
+          const haystack =
+            `${n.app || ''} ${n.label} ${n.description} ${(n.searchTerms || []).join(' ')}`.toLowerCase();
+          return normalized
+            .split(/\s+/)
+            .every(
+              (token) =>
+                haystack.includes(token) ||
+                (aliases[token] || []).some((alias) => haystack.includes(alias)),
+            );
         })
     : items;
   return (
@@ -82,23 +105,32 @@ export function OperationPicker({
       </label>
       <div className="picker-filters">
         <label>
-          App (optional)
-          <select aria-label="Filter by app" value={app} onChange={(e) => setApp(e.target.value)}>
-            <option value="all">All apps</option>
-            {[...new Set(catalog.filter((n) => n.operationKind === kind).map((n) => n.app))].map(
-              (a) => (
-                <option key={a} value={a}>
-                  {a}
-                </option>
+          Filter by service or tool
+          <select
+            aria-label="Filter by service or tool"
+            value={app}
+            onChange={(e) => setApp(e.target.value)}
+          >
+            <option value="all">All services and tools</option>
+            {[
+              ...new Set(
+                catalog.filter((n) => n.operationKind === kind && allowed(n)).map((n) => n.app),
               ),
-            )}
+            ].map((a) => (
+              <option key={a} value={a}>
+                {categoryNames[a || ''] || a}
+              </option>
+            ))}
           </select>
         </label>
         <label className="checkbox-label">
           <input
             type="checkbox"
             checked={advanced}
-            onChange={(e) => setAdvanced(e.target.checked)}
+            onChange={(e) => {
+              setAdvanced(e.target.checked);
+              if (!e.target.checked && ['logic', 'data', 'files'].includes(app)) setApp('all');
+            }}
           />
           Show advanced tools
         </label>
@@ -108,30 +140,24 @@ export function OperationPicker({
         <Loading text="Finding operations…" />
       ) : (
         <div className="simple-stack">
-          {visibleItems
-            .filter(
-              (n) =>
-                advanced ||
-                (!['logic', 'data', 'files'].includes(n.app || '') && n.type !== 'trigger.webhook'),
-            )
-            .map((n) => (
-              <button
-                data-operation={n.type}
-                className="operation-choice"
-                key={n.type}
-                onClick={() => onChoose(n)}
-              >
-                <StepIcon type={n.type} />
-                <span>
-                  <strong>{n.label}</strong>
-                  <small>
-                    {n.app} · {n.description}
-                  </small>
-                </span>
-              </button>
-            ))}
-          {!visibleItems.length && !busy && !error && (
-            <p>No matching {kind}s. Try an app name or a different phrase.</p>
+          {visibleItems.filter(allowed).map((n) => (
+            <button
+              data-operation={n.type}
+              className="operation-choice"
+              key={n.type}
+              onClick={() => onChoose(n)}
+            >
+              <StepIcon type={n.type} />
+              <span>
+                <strong>{n.label}</strong>
+                <small>
+                  {categoryNames[n.app || ''] || n.app} · {n.description}
+                </small>
+              </span>
+            </button>
+          ))}
+          {!visibleItems.filter(allowed).length && !busy && !error && (
+            <p>No matching {kind}s. Try a service or tool name or a different phrase.</p>
           )}
         </div>
       )}

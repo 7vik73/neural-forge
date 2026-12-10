@@ -124,9 +124,16 @@ export class WorkflowsController {
             connectionId,
             ...values.accounts?.[connectionId],
           }))
-        : polled
-          ? [{ connectionId: String(incoming.config.connectionId || incoming.type), ...values }]
-          : [];
+        : incoming?.type === 'trigger.outlook'
+          ? [
+              {
+                connectionId: String(incoming.config.connectionId),
+                ...(values.accounts?.[String(incoming.config.connectionId)] || values),
+              },
+            ]
+          : polled
+            ? [{ connectionId: String(incoming.config.connectionId || incoming.type), ...values }]
+            : [];
     const triggerStatus = !workflow.enabled
       ? 'Off'
       : sourceStatus.some((s) => s.error)

@@ -7,6 +7,8 @@ import {
   type WorkflowNode,
 } from '@forge/contracts';
 import { readPath } from '@forge/workflow';
+import { emailBatch } from './email-batch.js';
+import { emailHtmlText } from './email-text.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { parse as csvParse } from 'csv-parse/sync';
 import { stringify as csvStringify } from 'csv-stringify/sync';
@@ -33,17 +35,24 @@ export function gmailMessage(message: any): JsonObject {
   const header = (name: string) =>
     message.payload?.headers?.find((h: any) => h.name.toLowerCase() === name.toLowerCase())
       ?.value ?? '';
-  const decode = (part: any): string =>
-    part?.mimeType === 'text/plain' && part.body?.data
+  const decode = (part: any, mime = 'text/plain'): string =>
+    part?.mimeType === mime && part.body?.data
       ? Buffer.from(part.body.data, 'base64url').toString('utf8')
-      : (part?.parts ?? []).map(decode).filter(Boolean).join('\n');
+      : (part?.parts ?? [])
+          .map((child: any) => decode(child, mime))
+          .filter(Boolean)
+          .join('\n');
   return {
     id: message.id ?? '',
     subject: header('Subject'),
     from: header('From'),
     to: header('To'),
     hasAttachment: JSON.stringify(message.payload ?? {}).includes('attachmentId'),
-    text: decode(message.payload) || message.snippet || '',
+    text:
+      decode(message.payload) ||
+      emailHtmlText(decode(message.payload, 'text/html')) ||
+      message.snippet ||
+      '',
   };
 }
 export function resolveAIChoice(
@@ -89,6 +98,19 @@ export class Operations {
     const definition = catalog.find((n) => n.type === type)!;
     await this.connections.assertNode(node, context.preview);
     if (type.startsWith('trigger.')) return input;
+    if (['gmail.read', 'outlook.read', 'gmail.label'].includes(type)) {
+      return emailBatch(
+        input,
+        async (id) => {
+          if (context.preview && definition.effect === 'write')
+            return { id, simulated: true, notice: 'Test only. No labels were changed.' };
+          return type.startsWith('gmail.')
+            ? this.gmail(node, { ...input, id }, context.signal)
+            : this.connections.apps.execute(node, { ...input, id }, context.signal);
+        },
+        context.signal,
+      );
+    }
     if (context.preview && definition.effect === 'write') return this.simulate(node, input);
     if (type.startsWith('ai.'))
       return this.ai.process(
