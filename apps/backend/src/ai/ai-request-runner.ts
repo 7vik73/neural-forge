@@ -1,21 +1,18 @@
 import { AISettingsSchema, Limits, OperationError, type AISettings } from '@forge/contracts';
-import { Redis } from 'ioredis';
-import { randomUUID } from 'node:crypto';
 import { config } from '../config.js';
 import { Database } from '../infrastructure/database.js';
 import { AIModels } from './ai-models.js';
 import { aiAdapters } from './ai-providers.js';
 export class AIRequestRunner {
-  private readonly redis = new Redis(config.redisUrl, {
-    lazyConnect: true,
-    maxRetriesPerRequest: 1,
-  });
+  private readonly limits: AILimits;
   constructor(
     private readonly db: Database,
     private readonly models: AIModels,
-  ) {}
+  ) {
+    this.limits = new AILimits(db);
+  }
   async onModuleDestroy() {
-    this.redis.disconnect();
+    this.limits.onModuleDestroy();
   }
   async chat(
     system: string,
@@ -33,14 +30,8 @@ export class AIRequestRunner {
       throw new Error('Choose an available AI model in workspace or workflow settings.');
     const model = choice.model;
     const credentials = await this.models.credentials(choice);
-    const token = randomUUID(),
-      started = Date.now();
-    while ((await this.redis.set('forge:ai-slot', token, 'PX', 330_000, 'NX')) !== 'OK') {
-      if (Date.now() - started > 300_000)
-        throw new OperationError('AI is busy. Try again shortly.', true);
-      if (signal?.aborted) throw new Error('Run cancelled.');
-      await new Promise((r) => setTimeout(r, 500));
-    }
+    const { token, started } = await this.limits.acquire(signal);
+
     let outcome = 'failed';
     let result: { text: string; inputTokens?: number; outputTokens?: number } | undefined;
     try {
@@ -76,12 +67,9 @@ export class AIRequestRunner {
           },
         })
         .catch(() => {});
-      await this.redis.eval(
-        "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end",
-        1,
-        'forge:ai-slot',
-        token,
-      );
+      await this.limits.release(token);
     }
   }
 }
+
+import { AILimits } from './ai-limits.js';

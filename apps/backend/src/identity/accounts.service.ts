@@ -32,6 +32,9 @@ export class Accounts {
   setSession(...args: Parameters<Sessions['setSession']>) {
     return this.sessions.setSession(...args);
   }
+  authenticate(...args: Parameters<Sessions['authenticate']>) {
+    return this.sessions.authenticate(...args);
+  }
   session(...args: Parameters<Sessions['session']>) {
     return this.sessions.session(...args);
   }

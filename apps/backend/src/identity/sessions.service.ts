@@ -26,13 +26,16 @@ export class Sessions {
     });
     return { ok: true };
   }
-  async session(userId: string, response: Response, value: string) {
+  async authenticate(userId: string, value: string) {
     const session = await this.db.$transaction(async (tx) => {
       const user = await this.credentials.lockedUser(tx, userId);
       if (user.status !== 'active' || !verifyPassword(value, user.passwordHash))
         throw new HttpException('The username or password is incorrect.', 401);
       return this.createSession(tx, userId);
     });
-    return this.setSession(response, session);
+    return session;
+  }
+  async session(userId: string, response: Response, value: string) {
+    return this.setSession(response, await this.authenticate(userId, value));
   }
 }

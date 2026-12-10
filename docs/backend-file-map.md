@@ -1,14 +1,15 @@
 # Complete backend file index
 
-Paths are relative to `apps/backend/src`. Configuration and tests are omitted. Export-only files preserve compatibility; follow their exports to the implementation. A list of methods helps locate code and is not a memorization checklist.
+Paths are relative to `apps/backend/src`. Configuration and tests are omitted. Export-only files preserve compatibility; follow their exports to the implementation. Method lists help locate code and are not a memorization checklist.
 
 | File | Lines | Contains |
 |---|---:|---|
 | `ai/ai-actions.ts` | 61 | AIActions: process |
 | `ai/ai-choice.ts` | 16 | resolveAIChoice |
+| `ai/ai-limits.ts` | 43 | AILimits: acquire, checkDailyQuota, release, onModuleDestroy |
 | `ai/ai-models.ts` | 53 | AIModels: credentials, models, validateChoice |
 | `ai/ai-providers.ts` | 10 | Shared definitions / exports |
-| `ai/ai-request-runner.ts` | 87 | AIRequestRunner: onModuleDestroy, chat |
+| `ai/ai-request-runner.ts` | 75 | AIRequestRunner: onModuleDestroy, chat |
 | `ai/ai.controller.ts` | 30 | AIController: models, test |
 | `ai/ai.module.ts` | 6 | AIModule |
 | `ai/ai.ts` | 40 | WorkflowAI: credentials, models, validateChoice, settings, chat, process, onModuleDestroy |
@@ -52,7 +53,11 @@ Paths are relative to `apps/backend/src`. Configuration and tests are omitted. E
 | `connections/transport.ts` | 34 | providerFetch |
 | `content/content.controller.ts` | 1 | Compatibility exports → implementation files |
 | `execution/ai-retention.ts` | 21 | AIRetention: purgeAIDetails |
-| `execution/controls.ts` | 89 | ControlSteps: control |
+| `execution/controls.ts` | 51 | ControlSteps: control |
+| `execution/controls/approval.ts` | 13 | ApprovalControl: execute |
+| `execution/controls/delay.ts` | 18 | DelayControl: execute |
+| `execution/controls/foreach.ts` | 46 | ForeachControl: execute |
+| `execution/controls/types.ts` | 6 | type ControlResult; type ControlHandler |
 | `execution/engine.ts` | 70 | ExecutionEngine: validate, publish, createRun, scheduledRun, advance, execute, approve, cancel, retry, recover |
 | `execution/execution-locks.ts` | 4 | lockRun |
 | `execution/execution-policy.ts` | 7 | Shared definitions / exports |
@@ -76,19 +81,22 @@ Paths are relative to `apps/backend/src`. Configuration and tests are omitted. E
 | `identity/account-credentials.ts` | 33 | AccountCredentials: lockedUser, confirm, token |
 | `identity/account-helpers.ts` | 38 | inviteToken; inviteUrl; origin |
 | `identity/account-status.service.ts` | 63 | AccountStatus: activeAdmin, status |
-| `identity/account.controller.ts` | 79 | AccountController: profile, changePassword, remove |
-| `identity/accounts.service.ts` | 56 | Accounts: lockedUser, confirm, token, createSession, setSession, session, createWorkspaceInvite, listWorkspaceInvites, revokeWorkspaceInvite, resolveWorkspaceInvite, activeAdmin, status |
+| `identity/account.controller.ts` | 36 | AccountController: profile, changePassword, remove |
+| `identity/accounts.service.ts` | 59 | Accounts: lockedUser, confirm, token, createSession, setSession, authenticate, session, createWorkspaceInvite, listWorkspaceInvites, revokeWorkspaceInvite, resolveWorkspaceInvite, activeAdmin, status |
 | `identity/accounts.ts` | 10 | Compatibility exports → implementation files |
 | `identity/admin.controller.ts` | 36 | AdminController: users, status, recovery |
-| `identity/auth.controller.ts` | 150 | AuthController: register, setup, login, me, logout, accept, recover |
+| `identity/auth.controller.ts` | 82 | AuthController: register, setup, login, me, logout, accept, recover |
 | `identity/auth.ts` | 4 | Compatibility exports → implementation files |
+| `identity/authentication.service.ts` | 76 | AuthenticationService: register, login, me, logout |
 | `identity/guards/admin-guard.ts` | 18 | AdminGuard: canActivate |
 | `identity/guards/auth-guard.ts` | 52 | AuthGuard: canActivate |
 | `identity/guards/workspace-guard.ts` | 28 | WorkspaceGuard: canActivate |
 | `identity/guards/workspace-permission.ts` | 3 | Shared definitions / exports |
 | `identity/identity.module.ts` | 31 | IdentityModule |
+| `identity/passwords.service.ts` | 57 | PasswordsService: recover, changePassword |
+| `identity/profile.service.ts` | 44 | ProfileService: profile, remove |
 | `identity/scope.ts` | 3 | Compatibility exports → implementation files |
-| `identity/sessions.service.ts` | 38 | Sessions: createSession, setSession, session |
+| `identity/sessions.service.ts` | 41 | Sessions: createSession, setSession, authenticate, session |
 | `identity/workspaces.ts` | 1 | Compatibility exports → implementation files |
 | `infrastructure/backups.ts` | 3 | Compatibility exports → implementation files |
 | `infrastructure/database.ts` | 43 | type Tx; Database: withWorkspace, onModuleInit, onModuleDestroy; event; dispatch |
@@ -183,4 +191,4 @@ Paths are relative to `apps/backend/src`. Configuration and tests are omitted. E
 | `workspaces/workspace.controller.ts` | 86 | WorkspaceController: list, create, rename, trash, restore, purge |
 | `workspaces/workspaces.service.ts` | 41 | Workspaces: create, ensurePersonal, owned, stop, trash, restore, purge, maintenance |
 
-178 source files excluding config; 18 export-only compatibility paths. More files reflect separated responsibilities, not more application features.
+186 source files excluding config; 18 export-only compatibility paths. More files reflect separated responsibilities, not more application features.

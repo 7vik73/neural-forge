@@ -1,79 +1,36 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  HttpException,
-  Inject,
-  Patch,
-  Post,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Inject, Patch, Post, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
-import { z } from 'zod';
 import { Database } from '../infrastructure/database.js';
-import { passwordHash, verifyPassword } from '../infrastructure/security.js';
 import { AuthGuard } from './guards/auth-guard.js';
 @Controller('api/v1/account')
 @UseGuards(AuthGuard)
 export class AccountController {
+  private readonly profileService: ProfileService;
+  private readonly passwords: PasswordsService;
   constructor(
-    @Inject(Database) private readonly db: Database,
+    @Inject(Database) db: Database,
     @Inject(Accounts) private readonly accounts: Accounts,
-  ) {}
+  ) {
+    this.profileService = new ProfileService(db, accounts);
+    this.passwords = new PasswordsService(db, accounts);
+  }
   @Patch() async profile(@Body() body: unknown) {
-    const data = z
-      .object({
-        displayName: z.string().trim().min(1).max(80),
-        username: username.optional(),
-        currentPassword: z.string().optional(),
-      })
-      .parse(body);
-    return this.db.$transaction(async (tx) => {
-      const user = await this.accounts.lockedUser(tx, actor());
-      if (user.status !== 'active') throw new HttpException('Sign in again.', 401);
-      if (
-        data.username &&
-        data.username !== user.username &&
-        !verifyPassword(data.currentPassword ?? '', user.passwordHash)
-      )
-        throw new HttpException('The password is incorrect.', 401);
-      return tx.user.update({
-        where: { id: actor() },
-        data: {
-          displayName: data.displayName,
-          ...(data.username ? { username: data.username, mustCompleteProfile: false } : {}),
-        },
-        select: safeUser,
-      });
-    });
+    return this.profileService.profile(body);
   }
   @Post('password') async changePassword(
     @Body() body: unknown,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const data = z.object({ currentPassword: z.string(), password }).parse(body);
-    const session = await this.db.$transaction(async (tx) => {
-      const user = await this.accounts.lockedUser(tx, actor());
-      if (user.status !== 'active' || !verifyPassword(data.currentPassword, user.passwordHash))
-        throw new HttpException('The password is incorrect.', 401);
-      await tx.user.update({
-        where: { id: actor() },
-        data: { passwordHash: passwordHash(data.password) },
-      });
-      await tx.session.deleteMany({ where: { userId: actor() } });
-      await tx.accountToken.deleteMany({ where: { userId: actor() } });
-      return this.accounts.createSession(tx, actor());
-    });
-    return this.accounts.setSession(response, session);
+    return this.accounts.setSession(response, await this.passwords.changePassword(body));
   }
   @Delete() async remove(@Body() body: unknown, @Res({ passthrough: true }) response: Response) {
-    const data = z.object({ password: z.string() }).parse(body);
-    await this.accounts.status(actor(), 'deleted', undefined, data.password);
+    const result = await this.profileService.remove(body);
     response.clearCookie('forge_session', { path: '/' });
-    return { ok: true };
+    return result;
   }
 }
 
-import { actor, password, safeUser, username } from './account-helpers.js';
 import { Accounts } from './accounts.service.js';
+
+import { PasswordsService } from './passwords.service.js';
+import { ProfileService } from './profile.service.js';

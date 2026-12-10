@@ -14,7 +14,7 @@ A controller receives HTTP requests. A service owns application rules. A provide
 
 | Folder under `apps/backend/src` | Responsibility |
 |---|---|
-| `identity` | Login, sessions, passwords, account status and guards |
+| `identity` | Thin HTTP controllers; authentication, passwords, profile, sessions, account status and guards |
 | `workspaces` | Workspace creation, membership, invitations, settings, Notes and lifecycle |
 | `workflows` | Drafts, validation, publishing, status, import/export and trash |
 | `execution` | Creating runs, advancing steps, input resolution, controls, state and recovery |
@@ -23,7 +23,7 @@ A controller receives HTTP requests. A service owns application rules. A provide
 | `connections` | Credential storage, OAuth, connection checks, mailbox browsing and disconnection |
 | `providers` | External service clients, action handlers and email normalization/batching |
 | `operations` | Dispatching actions, built-in data/logic/file operations and write simulation |
-| `ai` | Provider/model selection, requests, limits, action prompts and adapters |
+| `ai` | Provider/model selection, request execution, separate Redis/quota limits, action prompts and adapters |
 | `catalog` | Operation listings, search and connected-app status |
 | `files` | Managed file access and verified legacy-file migration |
 | `backups` | Archive format/encryption, export, identity remapping and restore |
@@ -66,7 +66,7 @@ External writes remain simulated in Test; reads and AI calls can be real. Run no
 
 | Original | Current implementation files |
 |---|---|
-| `identity/accounts.ts` | Account/auth/admin controllers; sessions, account credentials/status; workspace members/invites/settings/Notes controllers |
+| `identity/accounts.ts` | Thin account/auth/admin controllers; authentication, passwords, profile, sessions, account credentials/status; workspace members/invites/settings/Notes controllers |
 | `identity/scope.ts` | `identity/access-context.ts`, `workspaces/workspace-access.ts`, `infrastructure/scoped-client.ts` |
 | `identity/workspaces.ts` | Workspace core, lifecycle, maintenance and small Workspaces facade |
 | `workflows/engine.ts` | Execution facade, run creation/progression, step execution/state, controls, run actions, recovery, policy/locks/retention; workflow validation/publishing; scheduled-run handler |
@@ -85,7 +85,7 @@ External writes remain simulated in Test; reads and AI calls can be real. Run no
 - The 34-line provider transport remains centralized: it classifies failures and uncertain write outcomes.
 - Small email filtering, HTML-to-text and batch helpers remain coherent units.
 - Local search remains one small service.
-- Durable control-step handling shares its attempt/event/outbox updates rather than duplicating them in tiny one-function classes.
+- Delay, approval and foreach handlers are separate under `execution/controls/`. The control coordinator still shares attempt/event/outbox updates and passes its existing transaction to each handler.
 - Closely related database changes remain in the same transaction. Splitting files did not split transactions or change database schema.
 
 ## Team ownership
@@ -93,3 +93,11 @@ External writes remain simulated in Test; reads and AI calls can be real. Run no
 Keep your three-person division: frontend, backend, and database/shared data structures. The folders above organize study for the backend owner; they do not require assigning a different person to every feature. Everyone should know the shared end-to-end flow.
 
 See [the complete backend file index](backend-file-map.md) and [verification results](backend-verification.md).
+
+## Completed finer separations
+
+- `identity/authentication.service.ts` owns registration, login lookup, session authentication and logout persistence.
+- `identity/passwords.service.ts` owns recovery and password-change transactions.
+- `identity/profile.service.ts` owns profile changes and account-removal requests.
+- `ai/ai-limits.ts` owns the Redis lease, cancellation while waiting, daily quota checks and lease release. The request runner owns adapter calls and usage recording.
+- `execution/controls/delay.ts`, `approval.ts` and `foreach.ts` own each control step. `execution/controls.ts` coordinates the shared transaction and state/event updates.
