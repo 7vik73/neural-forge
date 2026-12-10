@@ -1,569 +1,96 @@
-import { catalog } from '@forge/connectors';
-import type { WorkflowNode } from '@forge/contracts';
-import { OperationError, type ConnectionKind, type JsonObject } from '@forge/contracts';
 import { Inject, Injectable } from '@nestjs/common';
-import { google } from 'googleapis';
-import { randomBytes } from 'node:crypto';
-import { geminiAdapter } from '../ai/ai-providers.js';
-import { config } from '../config.js';
-import { accessScope, currentWorkspace } from '../identity/scope.js';
 import { Database } from '../infrastructure/database.js';
-import { decrypt, digest, encrypt } from '../infrastructure/security.js';
+import { MicrosoftClient } from '../providers/microsoft-client.js';
+import { TelegramClient } from '../providers/telegram-client.js';
 import { AppExecutors } from './apps-executor.js';
-import {
-  activeApps,
-  assertAppEnabled,
-  disabledApps,
-  googleAppScopes,
-  nodeApp,
-} from './connection-policy.js';
-import { providerFetch } from './transport.js';
+import { ConnectionTests } from './connection-tests.js';
 import { EmailMailbox } from './email-mailbox.js';
-
+import { GoogleOAuth } from './google-oauth.js';
+import { MicrosoftOAuth } from './microsoft-oauth.js';
+import { ResourceDiscovery } from './resource-discovery.js';
 @Injectable()
 export class Connections {
+  private readonly credentials: CredentialStore;
+  private readonly checks: NodeConnectionChecks;
   readonly apps = new AppExecutors(this);
   readonly mailbox = new EmailMailbox(this);
-  constructor(@Inject(Database) private readonly db: Database) {}
-  async list() {
-    const records = await this.db.connection.findMany({ orderBy: { createdAt: 'asc' } });
-    return records.map(({ id, name, kind, status, secret }) => ({
-      id,
-      name,
-      kind,
-      status,
-      ...(['google', 'microsoft'].includes(kind)
-        ? {
-            apps: activeApps(kind, decrypt(secret)),
-            disabledApps: disabledApps(kind, decrypt(secret)),
-          }
-        : {}),
-    }));
+  private readonly googleOAuth: GoogleOAuth;
+  private readonly microsoftOAuth: MicrosoftOAuth;
+  private readonly microsoftClient: MicrosoftClient;
+  private readonly telegramClient: TelegramClient;
+  private readonly probes: ConnectionTests;
+  private readonly discovery: ResourceDiscovery;
+  constructor(@Inject(Database) db: Database) {
+    this.credentials = new CredentialStore(db);
+    this.checks = new NodeConnectionChecks(db, this);
+    this.googleOAuth = new GoogleOAuth(db, this);
+    this.microsoftOAuth = new MicrosoftOAuth(db, this);
+    this.microsoftClient = new MicrosoftClient(db, this);
+    this.telegramClient = new TelegramClient(this);
+    this.probes = new ConnectionTests(db, this);
+    this.discovery = new ResourceDiscovery(this);
   }
-
-  async save(name: string, kind: ConnectionKind, secret: Record<string, string>, id?: string) {
-    if (!name.trim()) throw new Error('Give this connection a name.');
-    if (kind === 'google' || kind === 'microsoft') {
-      if (!secret.clientId || !secret.clientSecret) {
-        const shared = await this.db.appCredential.findUnique({ where: { provider: kind } });
-        if (!shared)
-          throw new Error(
-            'Ask the installation administrator to configure this app’s OAuth credentials in Installation settings.',
-          );
-        secret = { ...secret, oauthSource: 'installation' };
-      }
-    }
-    const required: Record<ConnectionKind, string[]> = {
-      google: ['clientId', 'clientSecret'],
-      telegram: ['token'],
-      gemini: ['apiKey'],
-      microsoft: ['clientId', 'clientSecret'],
-      slack: ['token'],
-      discord: ['webhook'],
-    };
-    for (const field of required[kind])
-      if (
-        !secret[field] &&
-        !(secret.oauthSource === 'installation' && ['clientId', 'clientSecret'].includes(field))
-      )
-        throw new Error(`Set ${field} to connect this account.`);
-    if (id) {
-      const old = await this.get(id);
-      if (old.kind !== kind) throw new Error('Connection types cannot be changed.');
-    }
-    if (kind === 'discord') {
-      const u = new URL(secret.webhook!);
-      if (
-        u.protocol !== 'https:' ||
-        !['discord.com', 'discordapp.com'].includes(u.hostname) ||
-        !/^\/api\/webhooks\/\d+\/[\w-]+$/.test(u.pathname)
-      )
-        throw new Error('Paste a valid Discord channel webhook URL.');
-    }
-    const connectionId = id ?? randomBytes(16).toString('hex');
-    const data = {
-      where: { id: connectionId },
-      create: { name, kind, secret: encrypt(secret) },
-      update: { name, secret: encrypt(secret), status: 'untested' },
-      select: { id: true, name: true, kind: true, status: true } as const,
-    };
-    if (kind !== 'telegram') return this.db.connection.upsert(data);
-    return this.db.$transaction(async (tx) => {
-      // Serialize token ownership, and coordinate edits with inbox dispatch.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('telegram-connections'))`;
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`telegram-${connectionId}`}))`;
-      const records = await this.db.system.connection.findMany({ where: { kind: 'telegram' } });
-      for (const record of records)
-        if (record.id !== connectionId && decrypt(record.secret).token === secret.token)
-          throw new Error(
-            record.workspaceId === currentWorkspace()
-              ? `This bot is already saved as ${record.name}. Use that connection.`
-              : 'This bot is already connected on this installation. Use a different bot.',
-          );
-      const old = records.find((record) => record.id === connectionId);
-      if (old && decrypt(old.secret).token !== secret.token)
-        await tx.sourceCheckpoint.deleteMany({ where: { id: `telegram-${connectionId}` } });
-      return tx.connection.upsert(data);
-    });
+  list(...args: Parameters<CredentialStore['list']>) {
+    return this.credentials.list(...args);
   }
-  async get(id: string, expected?: string) {
-    const record = await this.db.connection.findUniqueOrThrow({ where: { id } });
-    if (expected && record.kind !== expected)
-      throw new Error('Choose the correct account type for this step.');
-    const stored = decrypt(record.secret);
-    let credentials = stored;
-    if (stored.oauthSource === 'installation') {
-      const app = await this.db.appCredential.findUnique({ where: { provider: record.kind } });
-      if (!app)
-        throw new Error(
-          'This installation’s OAuth application must be configured before reconnecting.',
-        );
-      credentials = { ...decrypt(app.secret), ...stored };
-    }
-    return { ...record, credentials };
+  save(...args: Parameters<CredentialStore['save']>) {
+    return this.credentials.save(...args);
   }
-  async assertNode(node: WorkflowNode, preview = false) {
-    const definition = catalog.find((item) => item.type === node.type);
-    if (!definition?.connectionKind) return;
-    if (node.type === 'trigger.gmail' && Array.isArray(node.config.connectionIds)) {
-      for (const id of node.config.connectionIds)
-        await this.assertNode(
-          {
-            ...node,
-            config: { ...node.config, connectionIds: undefined as never, connectionId: String(id) },
-          },
-          preview,
-        );
-      return;
-    }
-    if (!node.config.connectionId) return;
-    const record = await this.db.connection.findUnique({
-      where: { id: String(node.config.connectionId) },
-    });
-    if (!record || record.kind !== definition.connectionKind)
-      throw new Error('Choose a matching connected account.');
-    if (
-      (!preview || definition.effect === 'read') &&
-      !['connected', 'configured'].includes(record.status)
-    )
-      throw new Error('Test or reconnect this account in Connections.');
-    if (['google', 'microsoft'].includes(record.kind))
-      assertAppEnabled(record.kind, decrypt(record.secret), nodeApp(node));
+  get(...args: Parameters<CredentialStore['get']>) {
+    return this.credentials.get(...args);
   }
-  async assertApp(id: string, app: string) {
-    const record = await this.get(id);
-    assertAppEnabled(record.kind, record.credentials, app);
+  assertNode(...args: Parameters<NodeConnectionChecks['assertNode']>) {
+    return this.checks.assertNode(...args);
   }
-  storedCredentials(credentials: Record<string, string>) {
-    if (credentials.oauthSource !== 'installation') return credentials;
-    const { clientId, clientSecret, ...stored } = credentials;
-    return stored;
+  assertApp(...args: Parameters<NodeConnectionChecks['assertApp']>) {
+    return this.checks.assertApp(...args);
   }
-  oauth(credentials: Record<string, string>) {
-    return new google.auth.OAuth2(
-      credentials.clientId,
-      credentials.clientSecret,
-      `${config.appUrl}/api/v1/connections/google/callback`,
-    );
+  storedCredentials(...args: Parameters<CredentialStore['storedCredentials']>) {
+    return this.credentials.storedCredentials(...args);
   }
-  async authorize(id: string) {
-    const connection = await this.get(id);
-    if (connection.kind === 'microsoft') return this.microsoftAuthorize(id);
-    if (connection.kind !== 'google') throw new Error('This app does not use OAuth.');
-    const client = this.oauth(connection.credentials);
-    const state = encrypt({ id, nonce: randomBytes(24).toString('hex') });
-    await this.db.accountToken.create({
-      data: {
-        id: digest(state),
-        purpose: 'google_oauth',
-        userId: accessScope.getStore()!.userId,
-        workspaceId: currentWorkspace(),
-        connectionId: id,
-        expiresAt: new Date(Date.now() + 600_000),
-      },
-    });
-    return {
-      url: client.generateAuthUrl({
-        access_type: 'offline',
-        prompt: 'consent',
-        state,
-        include_granted_scopes: true,
-        scope: (connection.credentials.apps ?? 'gmail').split(',').flatMap(
-          (app) =>
-            ({
-              gmail: ['https://www.googleapis.com/auth/gmail.modify'],
-              drive: ['https://www.googleapis.com/auth/drive'],
-              calendar: [
-                'https://www.googleapis.com/auth/calendar.events',
-                'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
-              ],
-            })[app.trim()] ?? [],
-        ),
-      }),
-    };
+  oauth(...args: Parameters<GoogleOAuth['oauth']>) {
+    return this.googleOAuth.oauth(...args);
   }
-  async callback(code: string, state: string) {
-    const pending = await this.db.accountToken.findFirst({
-      where: {
-        id: digest(state),
-        purpose: 'google_oauth',
-        userId: accessScope.getStore()!.userId,
-        consumedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-    });
-    if (!pending?.workspaceId || !pending.connectionId)
-      throw new Error('Google authorization expired. Start the connection again.');
-    const claimed = await this.db.accountToken.updateMany({
-      where: { id: pending.id, consumedAt: null },
-      data: { consumedAt: new Date() },
-    });
-    if (!claimed.count) throw new Error('Google authorization was already used.');
-    return this.db.withWorkspace(
-      pending.workspaceId,
-      async () => {
-        const id = pending.connectionId!;
-        const record = await this.get(id, 'google');
-        const { tokens } = await this.oauth(record.credentials).getToken(code);
-        const changed = await this.db.connection.updateMany({
-          where: { id, secret: record.secret },
-          data: {
-            secret: encrypt({
-              ...this.storedCredentials(record.credentials),
-              tokens: JSON.stringify(tokens),
-            }),
-            status: 'connected',
-          },
-        });
-        if (!changed.count)
-          throw new Error('The connection changed during authorization. Start again.');
-        return { workspaceId: pending.workspaceId };
-      },
-      { userId: pending.userId! },
-    );
+  authorize(...args: Parameters<GoogleOAuth['authorize']>) {
+    return this.googleOAuth.authorize(...args);
   }
-  async google(id: string, app?: string) {
-    const record = await this.get(id, 'google');
-    if (app) assertAppEnabled('google', record.credentials, app);
-    if (!record.credentials.tokens) throw new Error('Connect this Google account before running.');
-    const client = this.oauth(record.credentials);
-    client.setCredentials(JSON.parse(record.credentials.tokens));
-    try {
-      await client.getAccessToken();
-    } catch {
-      await this.db.connection.updateMany({
-        where: { id, secret: record.secret },
-        data: { status: 'reconnect' },
-      });
-      throw new Error('Your Google access expired. Reconnect the account in Connections.');
-    }
-    if (JSON.stringify(client.credentials) !== record.credentials.tokens) {
-      const changed = await this.db.connection.updateMany({
-        where: { id, secret: record.secret },
-        data: {
-          secret: encrypt({
-            ...this.storedCredentials(record.credentials),
-            tokens: JSON.stringify(client.credentials),
-          }),
-          status: 'connected',
-        },
-      });
-      if (!changed.count)
-        throw new OperationError('The connection changed. Retry this step.', true);
-    }
-    return client;
+  callback(...args: Parameters<GoogleOAuth['callback']>) {
+    return this.googleOAuth.callback(...args);
   }
-  microsoftTenant(c: Record<string, string>) {
-    const tenant = c.tenant || 'common';
-    if (!/^(organizations|common|consumers|[a-fA-F0-9-]{36})$/.test(tenant))
-      throw new Error('Choose a valid Microsoft tenant.');
-    return tenant;
+  google(...args: Parameters<GoogleOAuth['google']>) {
+    return this.googleOAuth.google(...args);
   }
-  async microsoftAuthorize(id: string) {
-    const record = await this.get(id, 'microsoft'),
-      state = randomBytes(32).toString('hex');
-    await this.db.accountToken.create({
-      data: {
-        id: digest(state),
-        purpose: 'microsoft_oauth',
-        userId: accessScope.getStore()!.userId,
-        workspaceId: currentWorkspace(),
-        connectionId: id,
-        expiresAt: new Date(Date.now() + 600_000),
-      },
-    });
-    const scope = this.microsoftScopes(record.credentials);
-    const url = new URL(
-      `https://login.microsoftonline.com/${this.microsoftTenant(record.credentials)}/oauth2/v2.0/authorize`,
-    );
-    url.search = new URLSearchParams({
-      client_id: record.credentials.clientId!,
-      response_type: 'code',
-      redirect_uri: `${config.appUrl}/api/v1/connections/microsoft/callback`,
-      response_mode: 'query',
-      scope,
-      state,
-    }).toString();
-    return { url: url.toString() };
+  microsoftTenant(...args: Parameters<MicrosoftOAuth['microsoftTenant']>) {
+    return this.microsoftOAuth.microsoftTenant(...args);
   }
-  microsoftScopes(c: Record<string, string>) {
-    return [
-      'offline_access',
-      'User.Read',
-      ...((c.apps ?? 'outlook').includes('outlook') ? ['Mail.ReadWrite', 'Mail.Send'] : []),
-    ].join(' ');
+  microsoftAuthorize(...args: Parameters<MicrosoftOAuth['microsoftAuthorize']>) {
+    return this.microsoftOAuth.microsoftAuthorize(...args);
   }
-  async microsoftToken(c: Record<string, string>, values: Record<string, string>) {
-    return providerFetch(
-      `https://login.microsoftonline.com/${this.microsoftTenant(c)}/oauth2/v2.0/token`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: c.clientId!,
-          client_secret: c.clientSecret!,
-          redirect_uri: `${config.appUrl}/api/v1/connections/microsoft/callback`,
-          ...values,
-        }).toString(),
-      },
-    );
+  microsoftScopes(...args: Parameters<MicrosoftOAuth['microsoftScopes']>) {
+    return this.microsoftOAuth.microsoftScopes(...args);
   }
-  async microsoftCallback(code: string, state: string) {
-    const pending = await this.db.accountToken.findFirst({
-      where: {
-        id: digest(state),
-        purpose: 'microsoft_oauth',
-        userId: accessScope.getStore()!.userId,
-        consumedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-    });
-    if (!pending?.workspaceId || !pending.connectionId)
-      throw new Error('Microsoft authorization expired. Connect again.');
-    const claim = await this.db.accountToken.updateMany({
-      where: { id: pending.id, consumedAt: null },
-      data: { consumedAt: new Date() },
-    });
-    if (!claim.count) throw new Error('Authorization was already used.');
-    return this.db.withWorkspace(
-      pending.workspaceId,
-      async () => {
-        const record = await this.get(pending.connectionId!, 'microsoft');
-        const tokens = await this.microsoftToken(record.credentials, {
-          grant_type: 'authorization_code',
-          code,
-          scope: this.microsoftScopes(record.credentials),
-        });
-        tokens.expires_at = Date.now() + Number(tokens.expires_in) * 1000;
-        const changed = await this.db.connection.updateMany({
-          where: { id: record.id, secret: record.secret },
-          data: {
-            secret: encrypt({
-              ...this.storedCredentials(record.credentials),
-              tokens: JSON.stringify(tokens),
-            }),
-            status: 'connected',
-          },
-        });
-        if (!changed.count)
-          throw new Error('The connection changed during authorization. Start again.');
-        return { workspaceId: pending.workspaceId };
-      },
-      { userId: pending.userId! },
-    );
+  microsoftToken(...args: Parameters<MicrosoftOAuth['microsoftToken']>) {
+    return this.microsoftOAuth.microsoftToken(...args);
   }
-  async microsoft(
-    id: string,
-    path: string,
-    body?: object,
-    method?: string,
-    signal?: AbortSignal,
-  ): Promise<any> {
-    const record = await this.get(id, 'microsoft');
-    if (
-      path.startsWith('me/messages') ||
-      path.startsWith('me/mailFolders') ||
-      path === 'me/sendMail'
-    )
-      assertAppEnabled('microsoft', record.credentials, 'outlook');
-    if (!record.credentials.tokens)
-      throw new Error('Connect this Microsoft account before running.');
-    let tokens = JSON.parse(record.credentials.tokens);
-    if (Number(tokens.expires_at) < Date.now() + 60_000) {
-      try {
-        const refreshed = await this.microsoftToken(record.credentials, {
-          grant_type: 'refresh_token',
-          refresh_token: tokens.refresh_token,
-          scope: this.microsoftScopes(record.credentials),
-        });
-        tokens = {
-          ...tokens,
-          ...refreshed,
-          expires_at: Date.now() + Number(refreshed.expires_in) * 1000,
-        };
-        const changed = await this.db.connection.updateMany({
-          where: { id, secret: record.secret },
-          data: {
-            secret: encrypt({
-              ...this.storedCredentials(record.credentials),
-              tokens: JSON.stringify(tokens),
-            }),
-          },
-        });
-        if (!changed.count)
-          throw new OperationError('The connection changed. Retry this step.', true);
-      } catch {
-        await this.db.connection.updateMany({
-          where: { id, secret: record.secret },
-          data: { status: 'reconnect' },
-        });
-        throw new Error('Microsoft access expired. Reconnect the account.');
-      }
-    }
-    if (path.startsWith('/') || path.includes('://'))
-      throw new Error('Choose a supported Microsoft resource.');
-    return providerFetch(`https://graph.microsoft.com/v1.0/${path}`, {
-      method: method ?? (body ? 'POST' : 'GET'),
-      headers: {
-        Authorization: `Bearer ${tokens.access_token}`,
-        'Content-Type': 'application/json',
-        Prefer: 'outlook.body-content-type="text"',
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      signal,
-    });
+  microsoftCallback(...args: Parameters<MicrosoftOAuth['microsoftCallback']>) {
+    return this.microsoftOAuth.microsoftCallback(...args);
   }
-  async telegram(id: string, method: string, body: JsonObject = {}, signal?: AbortSignal) {
-    return (await this.telegramSnapshot(id, method, body, signal)).result;
+  microsoft(...args: Parameters<MicrosoftClient['microsoft']>) {
+    return this.microsoftClient.microsoft(...args);
   }
-  async telegramSnapshot(id: string, method: string, body: JsonObject = {}, signal?: AbortSignal) {
-    const { credentials, secret: identity } = await this.get(id, 'telegram');
-    const result = await providerFetch(
-      `https://api.telegram.org/bot${credentials.token}/${method}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal,
-      },
-    );
-    if (!result.ok)
-      throw new OperationError(
-        'Telegram rejected the request. Check the destination and bot permissions.',
-      );
-    return { identity, result: result.result };
+  telegram(...args: Parameters<TelegramClient['telegram']>) {
+    return this.telegramClient.telegram(...args);
   }
-  async test(id: string) {
-    const record = await this.get(id);
-    try {
-      switch (record.kind) {
-        case 'telegram':
-          await this.telegram(id, 'getMe');
-          break;
-        case 'google':
-          {
-            const auth = await this.google(id),
-              apps = activeApps('google', record.credentials);
-            const access = (await auth.getAccessToken()).token;
-            if (!access) throw new Error('Reconnect this Google account.');
-            const info = await auth.getTokenInfo(access);
-            for (const app of apps)
-              if (googleAppScopes[app]!.some((scope) => !info.scopes.includes(scope)))
-                throw new Error(
-                  'Reconnect this Google account and grant access to the selected apps.',
-                );
-          }
-          break;
-        case 'gemini': {
-          const models = await geminiAdapter.models(record.credentials);
-          if (!models.length)
-            throw new Error('The selected Gemini model is unavailable to this key.');
-          break;
-        }
-        case 'microsoft':
-          await this.microsoft(id, 'me?$select=id');
-          break;
-        case 'slack':
-          await this.apps.slack(id, 'auth.test');
-          break;
-        case 'discord':
-          await providerFetch(record.credentials.webhook!);
-          break;
-      }
-      if (record.kind === 'telegram') {
-        await this.db.$transaction(async (tx) => {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('telegram-connections'))`;
-          const records = await this.db.system.connection.findMany({
-            where: { kind: 'telegram', status: 'connected', id: { not: id } },
-          });
-          if (records.some((other) => decrypt(other.secret).token === record.credentials.token))
-            throw new Error(
-              'This bot is already active on this installation. Use a different bot.',
-            );
-          await tx.connection.update({ where: { id }, data: { status: 'connected' } });
-        });
-      } else
-        await this.db.connection.update({
-          where: { id },
-          data: { status: 'connected' },
-        });
-      return {
-        ok: true,
-        message: 'Connection is ready.',
-      };
-    } catch {
-      await this.db.connection.update({ where: { id }, data: { status: 'reconnect' } });
-      throw new Error(
-        'Connection failed. Check the credentials, permissions, and provider settings.',
-      );
-    }
+  telegramSnapshot(...args: Parameters<TelegramClient['telegramSnapshot']>) {
+    return this.telegramClient.telegramSnapshot(...args);
   }
-  async resources(id: string, kind: string, value?: string) {
-    if (kind === 'chats') {
-      const messages = await this.telegram(id, 'getUpdates', { limit: 100, timeout: 0 });
-      const chats = new Map<string, { id: string; name: string }>();
-      for (const update of messages) {
-        const chat = update.message?.chat;
-        if (chat)
-          chats.set(String(chat.id), {
-            id: String(chat.id),
-            name: chat.title ?? chat.first_name ?? String(chat.id),
-          });
-      }
-      return [...chats.values()];
-    }
-    const connection = await this.get(id);
-    if (connection.kind !== 'google') return this.apps.resources(id, kind, value);
-    const app = (
-      {
-        'drive-files': 'drive',
-        calendars: 'calendar',
-        labels: 'gmail',
-      } as Record<string, string>
-    )[kind];
-    if (!app) return [];
-    const auth = await this.google(id, app);
-    if (kind === 'drive-files')
-      return (
-        (
-          await google.drive({ version: 'v3', auth }).files.list({
-            q: "trashed=false and (mimeType='text/plain' or mimeType='text/markdown' or mimeType='application/json' or mimeType='text/csv')",
-            pageSize: 100,
-            fields: 'files(id,name)',
-          })
-        ).data.files ?? []
-      );
-    if (kind === 'calendars')
-      return (
-        (
-          await google.calendar({ version: 'v3', auth }).calendarList.list({ maxResults: 250 })
-        ).data.items?.map((c) => ({ id: c.id, name: c.summary ?? c.id })) ?? []
-      );
-    if (kind === 'labels')
-      return (
-        (await google.gmail({ version: 'v1', auth }).users.labels.list({ userId: 'me' })).data
-          .labels ?? []
-      );
-    return [];
+  test(...args: Parameters<ConnectionTests['test']>) {
+    return this.probes.test(...args);
+  }
+  resources(...args: Parameters<ResourceDiscovery['resources']>) {
+    return this.discovery.resources(...args);
   }
 }
+
+import { CredentialStore } from './credential-store.js';
+import { NodeConnectionChecks } from './node-connection-checks.js';

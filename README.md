@@ -48,3 +48,7 @@ Start explaining the code with [the rework walkthrough](docs/rework-guide.md). I
 Workspace settings support passphrase-encrypted backups and restoration into a new private workspace. Restored connections require testing; restored workflows stay disabled. Full installation backup/restore is available through `scripts/manage.mjs`.
 
 The redesign snapshot script additionally verifies isolated database/file restoration before a fresh reset. `.env`, `.local`, backup archives, and recovery keys are private. Older backups with retired operations need the matching older application revision for recovery.
+
+## Backend structure
+
+This local working copy reorganizes the original backend by responsibility. Start with [the backend reading guide](docs/backend-guide.md), [the file index](docs/backend-file-map.md), and [verification results](docs/backend-verification.md).

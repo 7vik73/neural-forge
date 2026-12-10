@@ -46,7 +46,11 @@ export function nodeApp(node: WorkflowNode) {
 }
 export function usesConnection(graph: WorkflowDefinition, id: string, appId?: string): boolean {
   return graph.nodes.some((node) => {
-    if ((String(node.config.connectionId ?? '') === id || (Array.isArray(node.config.connectionIds) && node.config.connectionIds.includes(id))) && (!appId || nodeApp(node) === appId))
+    if (
+      (String(node.config.connectionId ?? '') === id ||
+        (Array.isArray(node.config.connectionIds) && node.config.connectionIds.includes(id))) &&
+      (!appId || nodeApp(node) === appId)
+    )
       return true;
     if (
       !appId &&

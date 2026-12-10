@@ -2,9 +2,9 @@ import { JsonSchema, WorkflowSchema } from '@forge/contracts';
 import { Body, Controller, HttpException, Inject, Param, Post, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
+import { ExecutionEngine } from '../execution/engine.js';
 import { Database } from '../infrastructure/database.js';
 import { digest, equal } from '../infrastructure/security.js';
-import { ExecutionEngine } from './engine.js';
 @ApiTags('Incoming webhooks')
 @Controller('api/v1/hooks')
 export class WebhookController {

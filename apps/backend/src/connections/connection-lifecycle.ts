@@ -1,18 +1,11 @@
-import { WorkflowSchema, type JsonObject } from '@forge/contracts';
 import { Inject, Injectable } from '@nestjs/common';
-import { currentWorkspace } from '../identity/scope.js';
-import { Database, json } from '../infrastructure/database.js';
+import { ExecutionEngine, lockRun } from '../execution/engine.js';
+import { currentWorkspace } from '../identity/access-context.js';
+import { Database } from '../infrastructure/database.js';
 import { decrypt, encrypt } from '../infrastructure/security.js';
-import { ExecutionEngine, lockRun } from '../workflows/engine.js';
-import {
-  configuredApps,
-  disabledApps,
-  googleAppScopes,
-  groupedApps,
-  usesConnection,
-} from './connection-policy.js';
+import { pauseConnectionUsage } from './connection-impact.js';
+import { configuredApps, disabledApps, googleAppScopes, groupedApps } from './connection-policy.js';
 import { Connections } from './connections.js';
-
 @Injectable()
 export class ConnectionLifecycle {
   constructor(
@@ -50,46 +43,7 @@ export class ConnectionLifecycle {
           data: { consumedAt: new Date() },
         });
         const reason = `${appId ?? record.name} was disconnected in this workspace. Review connections before enabling this workflow again.`;
-        let pausedWorkflows = 0,
-          cancelledRuns = 0;
-        const workflows = await tx.workflow.findMany({
-          where: { enabled: true },
-          orderBy: { id: 'asc' },
-        });
-        for (const workflow of workflows) {
-          if (!workflow.publishedId) continue;
-          const version = await tx.workflowVersion.findUniqueOrThrow({
-            where: { id: workflow.publishedId },
-          });
-          if (!usesConnection(WorkflowSchema.parse(version.definition), id, targetApp)) continue;
-          await lockRun(tx, workflow.id);
-          await tx.workflow.update({ where: { id: workflow.id }, data: { enabled: false } });
-          const checkpoint = await tx.checkpoint.findUnique({ where: { workflowId: workflow.id } });
-          await tx.checkpoint.upsert({
-            where: { workflowId: workflow.id },
-            create: { workflowId: workflow.id, value: { error: reason } },
-            update: {
-              value: json({ ...((checkpoint?.value as JsonObject) ?? {}), error: reason }),
-            },
-          });
-          pausedWorkflows++;
-        }
-        const runs = await tx.run.findMany({
-          where: { status: { in: ['queued', 'running', 'waiting'] } },
-          include: { scopes: { where: { key: 'root' } } },
-          orderBy: { id: 'asc' },
-        });
-        for (const run of runs) {
-          if (
-            !run.scopes.some((scope) =>
-              usesConnection(WorkflowSchema.parse(scope.definition), id, targetApp),
-            )
-          )
-            continue;
-          await this.engine.cancel(run.id, tx, reason);
-          cancelledRuns++;
-        }
-        return { ok: true, pausedWorkflows, cancelledRuns };
+        return pauseConnectionUsage(tx, id, targetApp, reason, this.engine);
       },
       { timeout: 30000 },
     );

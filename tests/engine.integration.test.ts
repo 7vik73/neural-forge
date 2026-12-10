@@ -704,7 +704,7 @@ it('durably collects a Gmail burst and admits it as execution slots become avail
   config.maxActiveRuns = active + 2;
   const polling = new Polling(db, {} as any, operations, engine);
   const read = vi
-    .spyOn(polling as any, 'read')
+    .spyOn((polling as any).reader, 'read')
     .mockResolvedValue({
       events: Array.from({ length: 5 }, (_, i) => ({
         key: 'burst-' + i,

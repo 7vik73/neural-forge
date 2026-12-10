@@ -67,7 +67,7 @@ it('durably stages Outlook catch-up beyond 50, admits only available slots, and 
             'https://graph.microsoft.com/v1.0/me/mailFolders/Inbox/messages/delta?$deltatoken=fixture',
         });
       let polling: any = new Polling(db, { microsoft } as any, operations, engine);
-      await polling.outlookWorkflow(workflow.id, publication.versionId, trigger);
+      await polling.outlook.outlookWorkflow(workflow.id, publication.versionId, trigger);
       expect(await db.triggerEvent.count({ where: { workflowId: workflow.id } })).toBe(60);
       expect(await db.run.count({ where: { workflowId: workflow.id } })).toBe(1);
       expect(
@@ -83,7 +83,7 @@ it('durably stages Outlook catch-up beyond 50, admits only available slots, and 
         (await db.checkpoint.findUniqueOrThrow({ where: { workflowId: workflow.id } })).value,
       ).toEqual(baseline);
       polling = new Polling(db, { microsoft } as any, operations, engine);
-      await polling.outlookWorkflow(workflow.id, republished.versionId, trigger);
+      await polling.outlook.outlookWorkflow(workflow.id, republished.versionId, trigger);
       expect(await db.triggerEvent.count({ where: { workflowId: workflow.id } })).toBe(60);
       expect(await db.run.count({ where: { workflowId: workflow.id } })).toBe(1);
       expect(
@@ -93,7 +93,7 @@ it('durably stages Outlook catch-up beyond 50, admits only available slots, and 
       const held = await db.triggerEvent.count({
         where: { workflowId: workflow.id, admitted: false },
       });
-      await polling.outlookWorkflow(workflow.id, republished.versionId, trigger);
+      await polling.outlook.outlookWorkflow(workflow.id, republished.versionId, trigger);
       expect(
         await db.triggerEvent.count({ where: { workflowId: workflow.id, admitted: false } }),
       ).toBe(held);

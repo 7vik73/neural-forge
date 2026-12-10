@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { accessScope, scopedClient } from '../identity/scope.js';
+import { accessScope } from '../identity/access-context.js';
+import { scopedClient } from './scoped-client.js';
 export { Prisma };
 export type Tx = Prisma.TransactionClient;
 @Injectable()

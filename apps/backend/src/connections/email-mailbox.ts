@@ -1,93 +1,33 @@
-import { google } from 'googleapis';
 import type { EmailPage, EmailSummary } from '@forge/contracts';
-import { currentWorkspace } from '../identity/scope.js';
-import { decrypt, encrypt } from '../infrastructure/security.js';
+import { currentWorkspace } from '../identity/access-context.js';
+import { encrypt } from '../infrastructure/security.js';
+import { GmailMailbox } from '../providers/gmail-mailbox.js';
+import { OutlookMailbox } from '../providers/outlook-mailbox.js';
 import type { Connections } from './connections.js';
-
+import { readEmailCursor } from './email-cursor.js';
 export type EmailProvider = 'gmail' | 'outlook';
-export function microsoftMessagePath(url: string) {
-  const parsed = new URL(url, 'https://graph.microsoft.com/v1.0/');
-  if (parsed.origin !== 'https://graph.microsoft.com' || !parsed.pathname.startsWith('/v1.0/me/'))
-    throw new Error('The email provider returned an invalid page.');
-  return parsed.pathname.slice('/v1.0/'.length) + parsed.search;
-}
+export { microsoftMessagePath } from '../providers/microsoft-path.js';
 export class EmailMailbox {
-  constructor(private readonly connections: Connections) {}
-
-  private async page(
+  private readonly gmail: GmailMailbox;
+  private readonly outlook: OutlookMailbox;
+  constructor(private readonly connections: Connections) {
+    this.gmail = new GmailMailbox(connections);
+    this.outlook = new OutlookMailbox(connections);
+  }
+  private page(
     provider: EmailProvider,
     connectionId: string,
     query: string,
     token = '',
     limit = 25,
   ) {
-    if (provider === 'gmail') {
-      const gmail = google.gmail({
-        version: 'v1',
-        auth: await this.connections.google(connectionId, 'gmail'),
-      });
-      const opts = { retry: false, timeout: 30_000 };
-      const result = await gmail.users.messages.list(
-        {
-          userId: 'me',
-          q: query || 'in:anywhere -in:trash -in:spam',
-          maxResults: limit,
-          pageToken: token || undefined,
-        },
-        opts,
-      );
-      const items = await Promise.all(
-        (result.data.messages || []).map(async (m): Promise<EmailSummary> => {
-          const message = (
-            await gmail.users.messages.get(
-              {
-                userId: 'me',
-                id: m.id!,
-                format: 'metadata',
-                metadataHeaders: ['Subject', 'From', 'Date'],
-              },
-              opts,
-            )
-          ).data;
-          const header = (name: string) =>
-            message.payload?.headers?.find((h) => h.name?.toLowerCase() === name)?.value || '';
-          return {
-            id: m.id!,
-            subject: header('subject').slice(0, 1000),
-            from: header('from').slice(0, 1000),
-            receivedAt: message.internalDate
-              ? new Date(Number(message.internalDate)).toISOString()
-              : header('date').slice(0, 100),
-            preview: (message.snippet || '').slice(0, 300),
-          };
-        }),
-      );
-      return { items, next: result.data.nextPageToken || '' };
-    }
-    const params = new URLSearchParams({
-      $top: String(limit),
-      $select: 'id,subject,from,receivedDateTime,bodyPreview',
-    });
-    if (query) params.set('$search', `"${query.replace(/["\\]/g, '')}"`);
-    else params.set('$orderby', 'receivedDateTime desc');
-    const result = await this.connections.microsoft(
+    return (provider === 'gmail' ? this.gmail : this.outlook).page(
       connectionId,
-      token ? microsoftMessagePath(token) : `me/messages?${params}`,
+      query,
+      token,
+      limit,
     );
-    return {
-      items: (result.value || []).map(
-        (m: any): EmailSummary => ({
-          id: m.id,
-          subject: String(m.subject || '').slice(0, 1000),
-          from: String(m.from?.emailAddress?.address || '').slice(0, 1000),
-          receivedAt: m.receivedDateTime || '',
-          preview: String(m.bodyPreview || '').slice(0, 300),
-        }),
-      ),
-      next: result['@odata.nextLink'] || '',
-    };
   }
-
   async browse(
     provider: EmailProvider,
     connectionId: string,
@@ -107,23 +47,7 @@ export class EmailMailbox {
       false,
     );
     let token = '';
-    if (cursor) {
-      let saved: Record<string, string>;
-      try {
-        saved = decrypt(cursor);
-      } catch {
-        throw new Error('This email page expired. Refresh the list.');
-      }
-      if (
-        saved.workspace !== currentWorkspace() ||
-        saved.provider !== provider ||
-        saved.connection !== connectionId ||
-        saved.query !== query ||
-        Number(saved.expires) < Date.now()
-      )
-        throw new Error('This email page expired or belongs to another search. Refresh the list.');
-      token = saved.token!;
-    }
+    if (cursor) token = readEmailCursor(cursor, provider, connectionId, query);
     // Count only up to 51. Gmail estimates must not masquerade as exact counts.
     const matches: EmailSummary[] = [];
     let next = '';

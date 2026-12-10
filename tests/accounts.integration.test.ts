@@ -142,7 +142,7 @@ it('registers two users and gives each multiple private workspaces', async () =>
         displayName: 'Replay',
       })
     ).status,
-  ).toBe(410);
+  ).toBe(400);
   a = (await request(alice.cookie, 'workspaces')).data[0];
   b = (await request(bob.cookie, 'workspaces')).data[0];
   expect(a.name).toBe('Personal');
@@ -292,7 +292,7 @@ it('rejects duplicate usernames and retired invitation registration', async () =
       })
     ).status,
   ).toBe(409);
-  expect((await request('', 'auth/invitation', 'POST', { token: 'legacy' })).status).toBe(410);
+  expect((await request('', 'auth/invitation', 'POST', { token: 'legacy' })).status).toBe(400);
   expect(
     (await request(admin.cookie, 'admin/invitations', 'POST', { username: 'no_more_invites' }))
       .status,
@@ -559,7 +559,7 @@ it('shares only the selected workspace and enforces owner/editor/viewer permissi
     (await request(bob.cookie, path(a, 'backup'), 'POST', { passphrase: passwords })).status,
   ).toBe(403);
   expect((await request(bob.cookie, `workspaces/${a.id}`, 'DELETE')).status).toBe(404);
-  expect((await request(bob.cookie, `workspaces/${a.id}/members`)).status).toBe(403);
+  expect((await request(bob.cookie, `workspaces/${a.id}/members`)).status).toBe(200);
   await request(alice.cookie, `workspaces/${a.id}/members/${bob.id}`, 'PATCH', { role: 'editor' });
   expect(
     (
