@@ -272,9 +272,8 @@ export class AuthController {
           create: { workspaceId: invite.workspaceId!, userId: user.id, role: invite.role! },
           update: { role: invite.role! },
         });
-      } else {
-        await this.workspaces.create(user.id, 'Personal', defaultSettings(data.timezone), tx);
       }
+      await this.workspaces.create(user.id, 'Personal', defaultSettings(data.timezone), tx);
       return user;
     });
     return this.accounts.session(user.id, response, data.password);
@@ -465,6 +464,8 @@ export class WorkspaceController {
     @Inject(Accounts) private readonly accounts: Accounts,
   ) {}
   @Get() async list(@Query('trash') trash?: string) {
+    const owned = await this.db.workspace.count({ where: { ownerId: actor() } });
+    if (!owned) await this.workspaces.ensurePersonal(actor());
     const rows = await this.db.workspace.findMany({
       where:
         trash === 'true'
@@ -579,7 +580,9 @@ export class WorkspaceController {
     @Param('workspaceId') id: string,
     @Param('userId') userId: string,
   ) {
-    await authorizedWorkspace(this.db.system, id, 'owner');
+    const workspace = await authorizedWorkspace(this.db.system, id, 'owner');
+    if (userId === workspace.ownerId)
+      throw new HttpException('The workspace owner cannot be removed.', 409);
     await this.db.workspaceMember.deleteMany({ where: { workspaceId: id, userId } });
     return { ok: true };
   }

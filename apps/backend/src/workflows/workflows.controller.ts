@@ -105,6 +105,11 @@ export class WorkflowsController {
           .next()
           .toISOString();
       } catch {}
+    if (trigger?.config.runAt)
+      nextRun =
+        Date.parse(String(trigger.config.runAt)) > Date.now()
+          ? new Date(String(trigger.config.runAt)).toISOString()
+          : null;
     const checkpoint = await this.db.checkpoint.findUnique({ where: { workflowId: id } });
     const values = (checkpoint?.value ?? {}) as any;
     const incoming = definition.nodes.find((n) => n.type.startsWith('trigger.'));

@@ -68,6 +68,7 @@ it('lists only Gemini text-generation models', async () => {
       Response.json({
         models: [
           { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/embedding', supportedGenerationMethods: ['embedContent'] },
           { name: 'models/image', supportedGenerationMethods: ['generateContent'] },

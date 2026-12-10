@@ -61,6 +61,15 @@ export class ExecutionEngine {
             message: (error as Error).message,
           });
         }
+        if (
+          node.type === 'trigger.schedule' &&
+          node.config.runAt &&
+          !Number.isFinite(Date.parse(String(node.config.runAt)))
+        )
+          issues.push({
+            nodeId: node.id,
+            message: 'Choose a valid one-time schedule date and time.',
+          });
         if (node.type === 'trigger.schedule')
           try {
             CronExpressionParser.parse(String(node.config.cron), {
@@ -102,6 +111,20 @@ export class ExecutionEngine {
       throw new Error('This workflow changed in another tab. Reload before enabling it.');
     const issues = await this.validate(workflow.draft);
     if (issues.length) return { ok: false, issues };
+    const schedule = WorkflowSchema.parse(workflow.draft).nodes.find(
+      (node) => node.type === 'trigger.schedule',
+    );
+    if (schedule?.config.runAt && Date.parse(String(schedule.config.runAt)) <= Date.now())
+      return {
+        ok: false,
+        issues: [
+          {
+            nodeId: schedule.id,
+            field: 'runAt',
+            message: 'Choose a future date and time for this one-time schedule.',
+          },
+        ],
+      };
     return this.db.$transaction(async (tx) => {
       await lockRun(tx, `connection-lifecycle:${currentWorkspace()}`);
       await lockRun(tx, id);
@@ -186,6 +209,13 @@ export class ExecutionEngine {
           update: { value: json({ accounts }) },
         });
       }
+      if (nextTrigger.type === 'trigger.schedule' && nextTrigger.config.runAt)
+        await dispatch(
+          tx,
+          'schedule',
+          { workflowId: id, versionId: version.id },
+          new Date(String(nextTrigger.config.runAt)),
+        );
       return { ok: true, versionId: version.id, webhookToken: token };
     });
   }
@@ -245,7 +275,7 @@ export class ExecutionEngine {
         !WorkflowSchema.parse(version.definition).nodes.some((n) => n.type === 'trigger.schedule')
       )
         return null;
-      return this.createRun(
+      const run = await this.createRun(
         workflowId,
         { scheduledAt: new Date().toISOString() },
         false,
@@ -253,6 +283,12 @@ export class ExecutionEngine {
         triggerKey,
         tx,
       );
+      const trigger = WorkflowSchema.parse(version.definition).nodes.find(
+        (node) => node.type === 'trigger.schedule',
+      );
+      if (trigger?.config.runAt)
+        await tx.workflow.update({ where: { id: workflowId }, data: { enabled: false } });
+      return run;
     });
   }
   async advance(runId: string) {

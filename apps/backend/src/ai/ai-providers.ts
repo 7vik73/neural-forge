@@ -18,7 +18,7 @@ export interface AIAdapter {
 // Google may continue returning retired model IDs from the catalog for a short
 // period after they stop accepting new users. Keep those IDs out of the picker
 // so a fresh installation cannot save a model that will immediately 404.
-const retiredGeminiModels = new Set(['gemini-2.5-flash']);
+const retiredGeminiModels = new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
 async function request(url: string, init: RequestInit, provider: string) {
   let response: Response;
   try {

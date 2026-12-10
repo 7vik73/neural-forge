@@ -36,6 +36,14 @@ export class Workspaces {
       throw error;
     }
   }
+  async ensurePersonal(ownerId: string) {
+    return this.db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`personal-workspace:${ownerId}`}))`;
+      const existing = await tx.workspace.findFirst({ where: { ownerId } });
+      if (existing) return existing;
+      return this.create(ownerId, 'Personal', defaultSettings(), tx);
+    });
+  }
   async owned(id: string, ownerId: string, trashed = false) {
     const workspace = await this.db.workspace.findFirst({
       where: { id, ownerId, ...(trashed ? { deletedAt: { not: null } } : { deletedAt: null }) },

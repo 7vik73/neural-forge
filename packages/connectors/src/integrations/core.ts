@@ -22,6 +22,13 @@ export const coreOperations: NodeDefinition[] = [
     category: 'trigger',
     fields: [
       {
+        key: 'runAt',
+        label: 'Run once at (ISO date/time)',
+        target: 'config',
+        kind: 'text',
+        advanced: true,
+      },
+      {
         key: 'cron',
         label: 'Schedule (cron)',
         required: true,

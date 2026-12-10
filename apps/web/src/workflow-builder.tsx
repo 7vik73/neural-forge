@@ -184,6 +184,7 @@ export function Builder({
             'label',
             'query',
             'hasAttachment',
+            'runAt',
             ...(['gmail.read', 'outlook.read', 'gmail.label'].includes(node?.type || '')
               ? ['id', 'ids', 'selectedEmails', 'emailMode']
               : []),
@@ -752,10 +753,16 @@ export function Builder({
                     <>
                       <ScheduleSetup
                         cron={String(node.config.cron || '0 9 * * *')}
-                        onChange={(cron) =>
+                        runAt={String(node.config.runAt || '')}
+                        onChange={(cron, runAt) =>
                           update({
                             ...node,
-                            config: { ...node.config, cron, timezone: graph.settings.timezone },
+                            config: {
+                              ...node.config,
+                              cron,
+                              runAt: runAt || '',
+                              timezone: graph.settings.timezone,
+                            },
                           })
                         }
                       />

@@ -194,6 +194,8 @@ export class Runtime {
       const graph = WorkflowSchema.parse(version.definition),
         trigger = graph.nodes.find((n) => n.type.startsWith('trigger.'))!;
       if (trigger.type !== 'trigger.schedule') continue;
+      // One-time jobs are persisted atomically with publishing in the database outbox.
+      if (trigger.config.runAt) continue;
       const id = `workflow-${workflow.id}-${version.id}`;
       active.add(id);
       const tz = String(trigger.config.timezone ?? graph.settings.timezone),

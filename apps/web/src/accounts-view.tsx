@@ -736,8 +736,21 @@ export function InstallationView() {
 
 export function MembersView({ workspace }: { workspace: Workspace }) {
   const [members, setMembers] = useState<any[]>([]),
-    [invites, setInvites] = useState<{ role: 'editor' | 'viewer'; status: 'active' | 'revoked' | 'not_created'; active: boolean; createdAt: string | null }[]>([]),
+    [invites, setInvites] = useState<
+      {
+        role: 'editor' | 'viewer';
+        status: 'active' | 'revoked' | 'not_created';
+        active: boolean;
+        createdAt: string | null;
+      }[]
+    >([]),
     [links, setLinks] = useState<Partial<Record<'editor' | 'viewer', string>>>({}),
+    [memberToRemove, setMemberToRemove] = useState<{
+      userId: string;
+      user: { username: string; displayName?: string };
+    }>(),
+    [removing, setRemoving] = useState(false),
+    [notice, setNotice] = useState(''),
     [error, setError] = useState('');
   const load = async () => {
     const [memberRows, inviteRows] = await Promise.all([
@@ -789,6 +802,24 @@ export function MembersView({ workspace }: { workspace: Workspace }) {
       setError((e as Error).message);
     }
   }
+  async function removeMember() {
+    if (!memberToRemove || removing || workspace.role !== 'owner') return;
+    setRemoving(true);
+    setError('');
+    setNotice('');
+    try {
+      await api(`workspaces/${workspace.id}/members/${encodeURIComponent(memberToRemove.userId)}`, {
+        method: 'DELETE',
+      });
+      setMembers((current) => current.filter((member) => member.userId !== memberToRemove.userId));
+      setNotice(`${memberToRemove.user.username} was removed from this workspace.`);
+      setMemberToRemove(undefined);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setRemoving(false);
+    }
+  }
   return (
     <div className="simple-stack members-page">
       <div className="page-heading">
@@ -799,6 +830,11 @@ export function MembersView({ workspace }: { workspace: Workspace }) {
         <span className="role-badge">Your role: {workspace.role}</span>
       </div>
       <ErrorMessage message={error} />
+      {notice && (
+        <p className="success-message" role="status">
+          {notice}
+        </p>
+      )}
       {workspace.role === 'owner' && (
         <section className="settings-card simple-stack">
           <h2>Invite people</h2>
@@ -836,7 +872,12 @@ export function MembersView({ workspace }: { workspace: Workspace }) {
                   )}
                 </div>
                 {links[role] && (
-                  <input aria-label={`${role} invite link`} readOnly value={links[role]} onFocus={(e) => e.currentTarget.select()} />
+                  <input
+                    aria-label={`${role} invite link`}
+                    readOnly
+                    value={links[role]}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
                 )}
               </div>
             );
@@ -853,6 +894,20 @@ export function MembersView({ workspace }: { workspace: Workspace }) {
                 <small>{m.user.username}</small>
               </div>
               <span className={`role-badge role-${m.role}`}>{m.role}</span>
+              {workspace.role === 'owner' && m.role !== 'owner' && (
+                <button
+                  className="text-button danger"
+                  aria-label={`Remove ${m.user.username} from workspace`}
+                  disabled={removing}
+                  onClick={() => {
+                    setError('');
+                    setNotice('');
+                    setMemberToRemove(m);
+                  }}
+                >
+                  Remove
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -860,10 +915,51 @@ export function MembersView({ workspace }: { workspace: Workspace }) {
       </section>
       <section className="settings-card simple-stack">
         <h2>Role permissions</h2>
-        <p><strong>Owner:</strong> manage members, settings, connections, workflows, files, and backups.</p>
-        <p><strong>Editor:</strong> create and edit workflows and use workspace connections.</p>
-        <p><strong>Viewer:</strong> view workflows, connections, activity, and members without editing.</p>
+        <p>
+          <strong>Owner:</strong> manage members, settings, connections, workflows, files, and
+          backups.
+        </p>
+        <p>
+          <strong>Editor:</strong> create and edit workflows and use workspace connections.
+        </p>
+        <p>
+          <strong>Viewer:</strong> view workflows, connections, activity, and members without
+          editing.
+        </p>
       </section>
+      {memberToRemove && (
+        <Modal
+          title="Remove workspace member?"
+          subtitle={`Remove ${memberToRemove.user.displayName || memberToRemove.user.username} from ${workspace.name}?`}
+          onClose={() => {
+            if (!removing) setMemberToRemove(undefined);
+          }}
+        >
+          <div className="simple-stack">
+            <ErrorMessage message={error} />
+            <p>
+              They will lose access to this workspace. Their account and the workspace’s workflows,
+              connections and files will remain.
+            </p>
+            <div className="button-group">
+              <button
+                className="button secondary"
+                disabled={removing}
+                onClick={() => setMemberToRemove(undefined)}
+              >
+                Cancel
+              </button>
+              <button
+                className="button danger"
+                disabled={removing}
+                onClick={() => void removeMember()}
+              >
+                {removing ? 'Removing…' : 'Remove member'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

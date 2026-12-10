@@ -47,6 +47,16 @@ export function Studio() {
       setWorkflows(w);
       setHealth(h);
     } catch (e) {
+      if ((e as Error).message.includes('workspace is unavailable')) {
+        const spaces = await api<Workspace[]>('workspaces');
+        const target =
+          spaces.find((w) => w.role === 'owner' && !w.shared) ||
+          spaces.find((w) => w.role === 'owner');
+        if (target) {
+          window.location.replace(`/w/${target.id}`);
+          return;
+        }
+      }
       setError((e as Error).message);
     }
   }, [workspace]);
@@ -121,13 +131,18 @@ export function Studio() {
           if (!selected && !id && spaces.length) {
             const previous = localStorage.getItem(`forge-last-workspace:${user.id}`);
             window.location.replace(
-              `/w/${spaces.find((w) => w.id === previous)?.id ?? spaces[0]!.id}${window.location.search}`,
+              `/w/${spaces.find((w) => w.role === 'owner' && !w.shared)?.id ?? spaces.find((w) => w.id === previous)?.id ?? spaces.find((w) => w.role === 'owner')?.id ?? spaces[0]!.id}${window.location.search}`,
             );
             return;
           }
           if (selected) {
             setWorkspace(selected);
             localStorage.setItem(`forge-last-workspace:${user.id}`, selected.id);
+          } else if (id && spaces.length) {
+            window.location.replace(
+              `/w/${spaces.find((w) => w.role === 'owner' && !w.shared)?.id ?? spaces.find((w) => w.role === 'owner')?.id ?? spaces[0]!.id}`,
+            );
+            return;
           } else if (id) setError('This workspace is unavailable. Choose one of your workspaces.');
           setAuth('ready');
         } catch {
