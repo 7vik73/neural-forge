@@ -18,39 +18,18 @@ importers:
 
   .:
     devDependencies:
-      '@forge/connectors':
-        specifier: workspace:*
-        version: link:packages/connectors
-      '@forge/contracts':
-        specifier: workspace:*
-        version: link:packages/contracts
-      '@forge/workflow':
-        specifier: workspace:*
-        version: link:packages/workflow
-      '@playwright/test':
-        specifier: 1.64.1
-        version: 1.64.1
       '@types/node':
         specifier: 24.10.1
         version: 24.10.1
       concurrently:
         specifier: 9.2.1
         version: 9.2.1
-      dotenv:
-        specifier: 17.2.3
-        version: 17.2.3
-      prettier:
-        specifier: 3.6.2
-        version: 3.6.2
       tsx:
         specifier: 4.23.15
         version: 4.23.15
       typescript:
         specifier: 5.9.3
         version: 5.9.3
-      vitest:
-        specifier: 4.1.12
-        version: 4.1.12(@types/node@24.10.1)(vite@7.3.7(@types/node@24.10.1)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
 
   apps/backend:
     dependencies:

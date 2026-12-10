@@ -1,11 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { Database } from '../apps/backend/dist/infrastructure/database.js';
-import { Workspaces } from '../apps/backend/dist/identity/workspaces.js';
-import {
-  WorkspaceBackups,
-  openBackup,
-  sealWorkspaceBackup,
-} from '../apps/backend/dist/infrastructure/backups.js';
+import { Workspaces } from '../apps/backend/dist/workspaces/workspaces.service.js';
+import { WorkspaceBackups } from '../apps/backend/dist/backups/backups.service.js';
+import { openBackup, sealWorkspaceBackup } from '../apps/backend/dist/backups/encryption.js';
 const [filename, username] = process.argv.slice(2);
 if (!filename || !username || !process.env.BACKUP_PASSPHRASE)
   throw new Error(

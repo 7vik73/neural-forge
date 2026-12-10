@@ -1,6 +1,6 @@
 import { type ConnectionKind } from '@forge/contracts';
 import { randomBytes } from 'node:crypto';
-import { currentWorkspace } from '../identity/scope.js';
+import { currentWorkspace } from '../identity/access-context.js';
 import { Database } from '../infrastructure/database.js';
 import { decrypt, encrypt } from '../infrastructure/security.js';
 import { activeApps, disabledApps } from './connection-policy.js';
